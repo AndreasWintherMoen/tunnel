@@ -1,5 +1,6 @@
 use clap::Parser;
 use futures_util::{SinkExt, StreamExt};
+use rand::Rng;
 use http_body_util::Full;
 use hyper::body::Bytes;
 use hyper::Request;
@@ -11,20 +12,34 @@ use tokio::sync::mpsc;
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 use tracing::{error, info, warn};
 
+/// Wrap text in OSC 8 escape sequences to make it a clickable link in supported terminals.
+/// Uses ST terminator (ESC \) per the standard; works in iTerm2, VS Code, etc.
+/// Note: macOS Terminal.app does not support OSC 8.
+fn link(url: &str, text: &str) -> String {
+    format!("\x1b]8;;{}\x1b\\{}\x1b]8;;\x1b\\", url, text)
+}
+
+fn random_subdomain() -> String {
+    const CHARS: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
+    rand::thread_rng()
+        .sample_iter(rand::distributions::Slice::new(CHARS).unwrap())
+        .take(8)
+        .map(|&c| char::from(c))
+        .collect()
+}
+
 #[derive(Parser, Debug)]
-#[command(name = "tunnel-client")]
+#[command(name = "tunnel")]
 #[command(about = "HTTP tunnel client - forwards requests to localhost", long_about = None)]
 struct Args {
-    /// Subdomain to claim (e.g., "slack-webhook" for slack-webhook.tunnel.winthermoen.no)
-    #[arg(short, long)]
-    subdomain: String,
-
     /// Local port to forward requests to
-    #[arg(short, long)]
     port: u16,
 
-    /// Server WebSocket URL
-    #[arg(short = 'w', long, default_value = "wss://tunnel.winthermoen.no")]
+    /// Subdomain to claim (default: random 8-character ID)
+    subdomain: Option<String>,
+
+    /// Server URL
+    #[arg(short, long, default_value = "tunnel.winthermoen.no")]
     server: String,
 }
 
@@ -39,13 +54,19 @@ async fn main() {
         .init();
 
     let args = Args::parse();
+    let subdomain = args.subdomain.unwrap_or_else(random_subdomain);
+    let server_url = if args.server.starts_with("ws://") || args.server.starts_with("wss://") {
+        args.server.clone()
+    } else {
+        format!("wss://{}", args.server)
+    };
 
-    info!("Connecting to tunnel server: {}", args.server);
-    info!("Subdomain: {}", args.subdomain);
+    info!("Connecting to tunnel server: {}", server_url);
+    info!("Subdomain: {}", subdomain);
     info!("Local port: {}", args.port);
 
     // Connect to server
-    let (ws_stream, _) = match connect_async(&args.server).await {
+    let (ws_stream, _) = match connect_async(&server_url).await {
         Ok(conn) => conn,
         Err(e) => {
             error!("Failed to connect to server: {}", e);
@@ -59,7 +80,7 @@ async fn main() {
 
     // Send registration message (before setting up channel, use ws_tx directly)
     let register_msg = ClientMessage::Register {
-        subdomain: args.subdomain.clone(),
+        subdomain: subdomain.clone(),
     };
     let register_json = serde_json::to_string(&register_msg).unwrap();
 
@@ -74,10 +95,14 @@ async fn main() {
             match serde_json::from_str::<ServerMessage>(&text) {
                 Ok(ServerMessage::RegisterResponse { success, error }) => {
                     if success {
-                        info!("Successfully registered subdomain: {}", args.subdomain);
-                        info!(
-                            "Tunnel active: https://{}.tunnel.winthermoen.no -> localhost:{}",
-                            args.subdomain, args.port
+                        info!("Successfully registered subdomain: {}", subdomain);
+                        let tunnel_url = format!("https://{}.tunnel.winthermoen.no", subdomain);
+                        let local_url = format!("http://localhost:{}", args.port);
+                        // Use println! so OSC 8 link escape sequences reach the terminal unmodified
+                        println!(
+                            "Tunnel active: {} -> {}",
+                            link(&tunnel_url, &tunnel_url),
+                            link(&local_url, &local_url)
                         );
                     } else {
                         error!("Failed to register subdomain: {}", error.unwrap_or_default());
