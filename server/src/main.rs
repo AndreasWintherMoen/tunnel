@@ -17,7 +17,7 @@ use std::{
     time::Duration,
 };
 use tokio::sync::{mpsc, oneshot, RwLock};
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
 
 /// Application state shared across handlers
 #[derive(Clone)]
@@ -37,10 +37,16 @@ struct ClientConnection {
 #[tokio::main]
 async fn main() {
     // Initialize tracing
+    // Default to info level for release builds, debug for dev builds
+    let default_filter = if cfg!(debug_assertions) {
+        "server=debug,tower_http=info"
+    } else {
+        "server=info,tower_http=warn"
+    };
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "server=debug,tower_http=debug".into()),
+                .unwrap_or_else(|_| default_filter.into()),
         )
         .init();
 
@@ -72,7 +78,7 @@ async fn websocket_handler(
     State(state): State<AppState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
 ) -> impl IntoResponse {
-    info!("Client connecting from {}", addr);
+    debug!("Client connecting from {}", addr);
     ws.on_upgrade(move |socket| handle_socket(socket, state, addr))
 }
 
@@ -84,7 +90,7 @@ async fn handle_socket(socket: WebSocket, state: AppState, addr: SocketAddr) {
     let (subdomain, pending_requests) = match ws_rx.next().await {
         Some(Ok(Message::Text(text))) => match serde_json::from_str::<ClientMessage>(&text) {
             Ok(ClientMessage::Register { subdomain }) => {
-                info!("Client {} requesting subdomain: {}", addr, subdomain);
+                debug!("Client {} requesting subdomain: {}", addr, subdomain);
 
                 // Check if subdomain is already taken
                 let mut clients = state.clients.write().await;
@@ -220,7 +226,7 @@ async fn http_handler(
         }
     };
 
-    info!("Forwarding {} {} to subdomain: {}", method, uri, subdomain);
+    debug!("Forwarding {} {} to subdomain: {}", method, uri, subdomain);
 
     // Find client for subdomain
     let clients = state.clients.read().await;
