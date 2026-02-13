@@ -23,7 +23,7 @@ struct Args {
     port: u16,
 
     /// Server WebSocket URL
-    #[arg(short = 's', long, default_value = "ws://localhost:2999/tunnel")]
+    #[arg(short = 'w', long, default_value = "wss://tunnel.winthermoen.no")]
     server: String,
 }
 
@@ -33,7 +33,7 @@ async fn main() {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "client=info".into()),
+                .unwrap_or_else(|_| "tunnel_client=info".into()),
         )
         .init();
 

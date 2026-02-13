@@ -49,7 +49,7 @@ async fn main() {
     };
 
     let app = Router::new()
-        .route("/tunnel", get(websocket_handler))
+        .route("/", get(websocket_handler))
         .fallback(any(http_handler))
         .with_state(state)
         .layer(tower_http::trace::TraceLayer::new_for_http());
