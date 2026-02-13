@@ -61,7 +61,8 @@ async fn main() {
         .layer(tower_http::trace::TraceLayer::new_for_http());
 
     let addr = SocketAddr::from(([127, 0, 0, 1], 2999));
-    info!("Server listening on {}", addr);
+    info!("🚀 Tunnel server starting on {}", addr);
+    info!("Ready to accept client connections");
 
     let listener = tokio::net::TcpListener::bind(addr).await.unwrap();
     axum::serve(
@@ -78,7 +79,7 @@ async fn websocket_handler(
     State(state): State<AppState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
 ) -> impl IntoResponse {
-    debug!("Client connecting from {}", addr);
+    info!("Client connecting from {}", addr);
     ws.on_upgrade(move |socket| handle_socket(socket, state, addr))
 }
 
@@ -90,12 +91,12 @@ async fn handle_socket(socket: WebSocket, state: AppState, addr: SocketAddr) {
     let (subdomain, pending_requests) = match ws_rx.next().await {
         Some(Ok(Message::Text(text))) => match serde_json::from_str::<ClientMessage>(&text) {
             Ok(ClientMessage::Register { subdomain }) => {
-                debug!("Client {} requesting subdomain: {}", addr, subdomain);
+                info!("Client {} requesting subdomain: {}", addr, subdomain);
 
                 // Check if subdomain is already taken
                 let mut clients = state.clients.write().await;
                 if clients.contains_key(&subdomain) {
-                    warn!("Subdomain {} already taken", subdomain);
+                    info!("❌ Client {} failed to connect: subdomain '{}' already taken", addr, subdomain);
                     let response = ServerMessage::RegisterResponse {
                         success: false,
                         error: Some("Subdomain already taken".to_string()),
@@ -128,11 +129,11 @@ async fn handle_socket(socket: WebSocket, state: AppState, addr: SocketAddr) {
                     .await
                     .is_err()
                 {
-                    error!("Failed to send registration response");
+                    info!("❌ Client {} failed to connect: failed to send registration response", addr);
                     return;
                 }
 
-                info!("Client {} registered subdomain: {}", addr, subdomain);
+                info!("✅ Client {} successfully connected with subdomain: {}", addr, subdomain);
 
                 // Spawn task to forward messages from channel to WebSocket
                 tokio::spawn(async move {
@@ -147,16 +148,20 @@ async fn handle_socket(socket: WebSocket, state: AppState, addr: SocketAddr) {
                 (subdomain, pending_requests)
             }
             Ok(_) => {
-                error!("Expected Register message, got something else");
+                info!("❌ Client {} failed to connect: expected Register message, got unexpected message type", addr);
                 return;
             }
             Err(e) => {
-                error!("Failed to parse registration message: {}", e);
+                info!("❌ Client {} failed to connect: failed to parse registration message: {}", addr, e);
                 return;
             }
         },
-        _ => {
-            error!("Failed to receive registration message");
+        Some(Err(e)) => {
+            info!("❌ Client {} failed to connect: WebSocket error receiving registration message: {}", addr, e);
+            return;
+        }
+        None => {
+            info!("❌ Client {} failed to connect: connection closed before registration message", addr);
             return;
         }
     };
