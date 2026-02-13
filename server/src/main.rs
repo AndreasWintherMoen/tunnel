@@ -156,6 +156,26 @@ async fn handle_socket(socket: WebSocket, state: AppState, addr: SocketAddr) {
                 return;
             }
         },
+        Some(Ok(Message::Binary(_))) => {
+            info!("❌ Client {} failed to connect: received binary message instead of registration", addr);
+            return;
+        }
+        Some(Ok(Message::Ping(_))) => {
+            // Ping messages are handled automatically by the WebSocket implementation
+            // We shouldn't receive them during registration, but if we do, treat as error
+            info!("❌ Client {} failed to connect: received ping message during registration", addr);
+            return;
+        }
+        Some(Ok(Message::Pong(_))) => {
+            // Pong messages are handled automatically by the WebSocket implementation
+            // We shouldn't receive them during registration, but if we do, treat as error
+            info!("❌ Client {} failed to connect: received pong message during registration", addr);
+            return;
+        }
+        Some(Ok(Message::Close(_))) => {
+            info!("❌ Client {} failed to connect: connection closed before registration message", addr);
+            return;
+        }
         Some(Err(e)) => {
             info!("❌ Client {} failed to connect: WebSocket error receiving registration message: {}", addr, e);
             return;
