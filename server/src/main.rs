@@ -39,9 +39,9 @@ async fn main() {
     // Initialize tracing
     // Default to info level for release builds, debug for dev builds
     let default_filter = if cfg!(debug_assertions) {
-        "server=debug,tower_http=info"
+        "info,tower_http=info"
     } else {
-        "server=info,tower_http=warn"
+        "info,tower_http=warn"
     };
     tracing_subscriber::fmt()
         .with_env_filter(
