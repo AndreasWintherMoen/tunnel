@@ -88,7 +88,7 @@ async fn handle_socket(socket: WebSocket, state: AppState, addr: SocketAddr) {
     let (mut ws_tx, mut ws_rx) = socket.split();
 
     // Wait for registration message
-    let (subdomain, pending_requests) = match ws_rx.next().await {
+    let (subdomain, pending_requests, ws_msg_tx) = match ws_rx.next().await {
         Some(Ok(Message::Text(text))) => match serde_json::from_str::<ClientMessage>(&text) {
             Ok(ClientMessage::Register { subdomain }) => {
                 info!("Client {} requesting subdomain: {}", addr, subdomain);
@@ -135,17 +135,44 @@ async fn handle_socket(socket: WebSocket, state: AppState, addr: SocketAddr) {
 
                 info!("✅ Client {} successfully connected with subdomain: {}", addr, subdomain);
 
-                // Spawn task to forward messages from channel to WebSocket
+                // Create a channel for WebSocket messages (both data and pongs)
+                let (ws_msg_tx, mut ws_msg_rx) = mpsc::unbounded_channel::<Message>();
+
+                // Spawn task to forward messages from channels to WebSocket
                 tokio::spawn(async move {
-                    while let Some(msg) = rx.recv().await {
-                        let json = serde_json::to_string(&msg).unwrap();
-                        if ws_tx.send(Message::Text(json)).await.is_err() {
+                    while let Some(msg) = ws_msg_rx.recv().await {
+                        if ws_tx.send(msg).await.is_err() {
                             break;
                         }
                     }
                 });
 
-                (subdomain, pending_requests)
+                // Forward data messages from the client channel
+                let ws_msg_tx_data = ws_msg_tx.clone();
+                tokio::spawn(async move {
+                    while let Some(msg) = rx.recv().await {
+                        let json = serde_json::to_string(&msg).unwrap();
+                        if ws_msg_tx_data.send(Message::Text(json)).is_err() {
+                            break;
+                        }
+                    }
+                });
+
+                // Spawn heartbeat task - send ping every 25 seconds to check if client is alive
+                let ws_msg_tx_heartbeat = ws_msg_tx.clone();
+                tokio::spawn(async move {
+                    let mut interval = tokio::time::interval(Duration::from_secs(25));
+                    loop {
+                        interval.tick().await;
+                        if ws_msg_tx_heartbeat.send(Message::Ping(vec![])).is_err() {
+                            // Channel closed, connection is dead
+                            break;
+                        }
+                    }
+                });
+
+                // Store ws_msg_tx for sending pongs in response to client pings (if any)
+                (subdomain, pending_requests, ws_msg_tx)
             }
             Ok(_) => {
                 info!("❌ Client {} failed to connect: expected Register message, got unexpected message type", addr);
@@ -209,6 +236,16 @@ async fn handle_socket(socket: WebSocket, state: AppState, addr: SocketAddr) {
                         error!("Failed to parse message: {}", e);
                     }
                 }
+            }
+            Ok(Message::Ping(data)) => {
+                // Client sent a ping - respond with pong (unusual, but handle it)
+                if ws_msg_tx.send(Message::Pong(data)).is_err() {
+                    break;
+                }
+            }
+            Ok(Message::Pong(_)) => {
+                // Pong response from client to our ping - connection is alive
+                // This confirms the client is still connected
             }
             Ok(Message::Close(_)) => {
                 info!("Client {} closed connection", addr);

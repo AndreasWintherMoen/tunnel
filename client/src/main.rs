@@ -7,6 +7,7 @@ use hyper_util::client::legacy::Client;
 use hyper_util::rt::TokioExecutor;
 use protocol::{ClientMessage, ServerMessage};
 use std::collections::HashMap;
+use tokio::sync::mpsc;
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 use tracing::{error, info, warn};
 
@@ -56,7 +57,7 @@ async fn main() {
 
     let (mut ws_tx, mut ws_rx) = ws_stream.split();
 
-    // Send registration message
+    // Send registration message (before setting up channel, use ws_tx directly)
     let register_msg = ClientMessage::Register {
         subdomain: args.subdomain.clone(),
     };
@@ -102,6 +103,21 @@ async fn main() {
     // Create HTTP client
     let http_client = Client::builder(TokioExecutor::new()).build_http();
 
+    // Create a channel for WebSocket messages (for sending data)
+    let (ws_msg_tx, mut ws_msg_rx) = mpsc::unbounded_channel::<Message>();
+
+    // Spawn task to forward messages from channel to WebSocket
+    tokio::spawn(async move {
+        while let Some(msg) = ws_msg_rx.recv().await {
+            if ws_tx.send(msg).await.is_err() {
+                break;
+            }
+        }
+    });
+
+    // Use channel for sending data messages
+    let ws_msg_tx_data = ws_msg_tx;
+
     // Handle incoming requests
     while let Some(result) = ws_rx.next().await {
         match result {
@@ -130,8 +146,8 @@ async fn main() {
 
                         // Send response back to server
                         let response_json = serde_json::to_string(&response).unwrap();
-                        if let Err(e) = ws_tx.send(Message::Text(response_json)).await {
-                            error!("Failed to send response: {}", e);
+                        if ws_msg_tx_data.send(Message::Text(response_json)).is_err() {
+                            error!("Failed to send response: channel closed");
                             break;
                         }
                     }
@@ -142,6 +158,17 @@ async fn main() {
                         error!("Failed to parse message: {}", e);
                     }
                 }
+            }
+            Ok(Message::Ping(data)) => {
+                // Server sent a ping (heartbeat) - respond with pong to confirm we're alive
+                if ws_msg_tx_data.send(Message::Pong(data)).is_err() {
+                    error!("Failed to send pong: channel closed");
+                    break;
+                }
+            }
+            Ok(Message::Pong(_)) => {
+                // Pong response (unusual - server shouldn't send pongs, but handle it)
+                // No action needed
             }
             Ok(Message::Close(_)) => {
                 info!("Server closed connection");
