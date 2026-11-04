@@ -19,6 +19,7 @@ import uuid
 ROOT = Path(__file__).resolve().parents[1]
 SERVER_ADDRESS = ("127.0.0.1", 2999)
 SERVER_URL = "ws://127.0.0.1:2999/"
+WEBSITE_HOST = "tunnel.winthermoen.no"
 
 
 def require(condition, message):
@@ -89,6 +90,32 @@ def request(subdomain, path="/ready", method="GET", body=None, headers=None):
         )
     finally:
         connection.close()
+
+
+def website_request(path, method="GET", headers=None):
+    return request("", path, method, headers={"Host": WEBSITE_HOST, **(headers or {})})
+
+
+def check_website():
+    status, headers, body = website_request("/")
+    require(status == 200 and b"<title>Tunnel</title>" in body, "Website home page failed")
+    require(headers.get("content-type", "").startswith("text/html"), "Home page is not HTML")
+    require(b'href="/ping"' in body, "Home page has no service check link")
+
+    for host in (WEBSITE_HOST, WEBSITE_HOST.upper(), f"{WEBSITE_HOST}:2999", f"{WEBSITE_HOST}.:2999"):
+        status, headers, body = website_request("/ping?check=1", headers={"Host": host})
+        require(status == 200 and body == b"pong\n", f"Service ping failed for {host}")
+        require(headers.get("cache-control") == "no-store", "Service ping must not be cached")
+        require(headers.get("content-type", "").startswith("text/plain"), "Ping is not plain text")
+        require("x-smoke-path" not in headers, "Service ping reached a local app")
+
+    for path in ("/", "/ping"):
+        status, _, body = website_request(path, "HEAD")
+        require(status == 200 and body == b"", f"Website HEAD {path} failed")
+        status, headers, _ = website_request(path, "POST")
+        require(status == 405 and "GET" in headers.get("allow", ""), f"Website POST {path} should return 405")
+
+    require(website_request("/missing")[0] == 404, "Unknown website path should return 404")
 
 
 def wait_for(description, predicate, processes):
@@ -170,8 +197,25 @@ def main():
 
                 server = start("server", [binaries["tunnel-server"]])
                 wait_for("server startup", server_listening, {"server": server})
+                check_website()
                 require(request(subdomain)[0] == 404, "Missing tunnel should return 404")
                 require(request(subdomain, "/")[0] == 404, "Missing root tunnel should return 404")
+                require(request(subdomain, "/ping")[0] == 404, "App /ping must not report service health")
+                for host in ("tunnel.winthermoen.no.example", "not-tunnel.winthermoen.no"):
+                    require(website_request("/ping", headers={"Host": host})[0] == 404,
+                            f"Unrelated hostname must not serve the website: {host}")
+
+                # The website and the real tunnel protocol share the base-domain root.
+                handshake = {
+                    "Connection": "Upgrade", "Upgrade": "WebSocket", "Sec-WebSocket-Version": "13",
+                }
+                require(website_request("/", headers=handshake)[0] == 400,
+                        "Base-domain malformed WebSocket handshake should return 400")
+                status, headers, _ = website_request("/", headers={
+                    **handshake, "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==",
+                })
+                require(status == 101 and headers.get("upgrade", "").lower() == "websocket",
+                        "Base-domain WebSocket upgrade was intercepted by the website")
 
                 unsupported_targets = (
                     ("GET", f"@127.0.0.1:{upstream.server_port}"),
@@ -183,6 +227,8 @@ def main():
                 for method, target in unsupported_targets:
                     require(request(subdomain, target, method)[0] == 400,
                             f"Server should reject {method} {target} before looking up a tunnel")
+                    require(website_request(target, method)[0] == 400,
+                            f"Website should reject unsupported target: {method} {target}")
 
                 client_args = [
                     binaries["tunnel-client"], str(upstream.server_port), subdomain,
@@ -204,7 +250,7 @@ def main():
                     require("x-smoke-path" not in headers, "Unsupported target reached the local endpoint")
 
                 for path in (
-                    "/", "/?signature=a%2Bb&retry=1", "/hooks/user@example.com//event",
+                    "/", "/ping", "/ping?check=1", "/?signature=a%2Bb&retry=1", "/hooks/user@example.com//event",
                     "/@127.0.0.1:1/private", "/hooks//event?next=http://127.0.0.1:1/@user",
                 ):
                     status, headers, body = request(subdomain, path)
@@ -252,17 +298,33 @@ def main():
                 )
                 require(request(subdomain)[0] == 200, "Conflict disrupted the original tunnel")
 
+                # Even a client named "tunnel" must not take over the base-domain website.
+                named_tunnel = start("named-tunnel-client", [
+                    binaries["tunnel-client"], str(upstream.server_port), "tunnel", "--server", SERVER_URL,
+                ])
+                wait_for(
+                    "tunnel-named client registration",
+                    lambda: request("tunnel", "/ping")[0] == 200,
+                    {"server": server, "client": named_tunnel},
+                )
+                require(request("tunnel", "/ping")[2] == b"local endpoint ready",
+                        "Nested tunnel subdomain should still forward /ping")
+                check_website()
+
                 upstream.shutdown()
                 upstream.server_close()
                 require(request(subdomain)[0] == 502, "Unavailable local service should return 502")
+                check_website()
 
                 stop_process(client)
+                stop_process(named_tunnel)
                 wait_for(
                     "disconnected tunnel removal",
                     lambda: request(subdomain)[0] == 404,
                     {"server": server},
                 )
-                print("PASS: root/path forwarding, request-target rejection, binary bodies, WebSocket registration/rejection, conflict, 404, 502, and disconnect cleanup")
+                check_website()
+                print("PASS: base-domain website/ping, host isolation, root/path forwarding, request-target rejection, binary bodies, WebSocket registration/rejection, conflict, 404, 502, and disconnect cleanup")
             except BaseException:
                 for log in sorted(log_dir.glob("*.log")):
                     print(f"\n--- {log.name} ---\n{log.read_text(errors='replace')}", file=sys.stderr)

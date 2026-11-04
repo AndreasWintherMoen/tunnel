@@ -80,6 +80,24 @@ tunnel-client <PORT> [SUBDOMAIN] [--server <SERVER>]
 
 The printed public tunnel URL currently always uses `tunnel.winthermoen.no`, even when `--server` points to a local or custom server.
 
+## Website and service check
+
+The base domain serves its own website, independently of any connected tunnel clients:
+
+- `https://tunnel.winthermoen.no/` serves a simple HTML home page.
+- `https://tunnel.winthermoen.no/ping` returns HTTP 200 with plain-text `pong` and `Cache-Control: no-store`. This checks that the tunnel service is reachable; it does not check any local app or client connection.
+- Both routes support GET and HEAD. Other methods return HTTP 405; unknown website paths return HTTP 404.
+
+App subdomains still forward every path to their local app, including `/` and `/ping`. WebSocket upgrades at `/` still connect tunnel clients on the base domain. Website hostname matching is case-insensitive and accepts an optional port or trailing DNS dot.
+
+The website routes are in `server/src/website.rs`. The home page is `server/static/index.html`, embedded in the binary at build time; rebuild and restart the server after changing it. Add future website paths to the website router.
+
+To check a locally running server without connecting any tunnel clients:
+
+```bash
+curl -i -H 'Host: tunnel.winthermoen.no' http://127.0.0.1:2999/ping
+```
+
 ## Local development and verification
 
 Run the workspace tests and local smoke test:
@@ -105,6 +123,7 @@ The audit requires network access to refresh the advisory database and registry 
 The smoke test uses Python 3.15 with no third-party Python packages. Make defaults to `python3.15`; set `PYTHON=/path/to/python3.15` if needed. It builds both binaries with `--locked`, starts the server on `127.0.0.1:2999`, starts a sample HTTP endpoint on a free loopback port, and connects a client using an explicit local WebSocket URL. It checks:
 
 - WebSocket registration and malformed handshake rejection.
+- Base-domain home page and uncached service ping before client registration, with connected clients, after the local app stops, and after clients disconnect; host isolation and base-domain WebSocket upgrades.
 - GET and POST forwarding at `/` and other paths, including query strings; HEAD and OPTIONS at `/`.
 - HTTP 400 rejection of authority-form, absolute-form, and `*` targets, before and after client registration; forwarding of paths containing `@` and `//`.
 - POST method, path/query, request header, and binary body forwarding.
@@ -139,8 +158,8 @@ Run the sample HTTP server from the repository root for this example. Port 2999 
 
 ## Current behavior and limitations
 
-- The server binds to `127.0.0.1:2999`; this is currently hardcoded. It selects the tunnel using the first label of the HTTP Host header.
-- Ordinary HTTP requests are forwarded at every path, including `/`. At `/`, requests with `Upgrade: websocket` instead establish the tunnel client's WebSocket connection; malformed handshakes are rejected.
+- The server binds to `127.0.0.1:2999`; this is currently hardcoded. The base domain serves the website; other hosts select a tunnel using the first label of the HTTP Host header.
+- Ordinary HTTP requests on app subdomains are forwarded at every path, including `/` and `/ping`. At `/`, requests with `Upgrade: websocket` instead establish the tunnel client's WebSocket connection, including on the base domain; malformed handshakes are rejected.
 - Registration and pending responses live in memory. Requests are matched to responses by UUID; the server waits up to 30 seconds after queueing a request.
 - The server sends WebSocket pings every 25 seconds and the client responds. There is no missed-pong deadline or automatic client reconnection.
 - The client handles one forwarded request at a time. It replaces the original Host header and supports GET, POST, PUT, DELETE, PATCH, HEAD, and OPTIONS; other method names currently fall back to GET.
@@ -148,7 +167,7 @@ Run the sample HTTP server from the repository root for this example. Port 2999 
 - Request/response bodies are buffered in full. Header maps store one string per name, so repeated headers are not preserved. Streaming and downstream WebSocket proxying are not implemented.
 - There is no authentication or persistent subdomain ownership. Knowing or guessing an available subdomain is enough to claim it.
 
-### Errors
+### Tunnel forwarding errors
 
 | Result | Meaning |
 | --- | --- |

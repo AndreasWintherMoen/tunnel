@@ -3,7 +3,7 @@ use axum::{
         ws::{Message, WebSocket},
         ConnectInfo, FromRequestParts, Request, State, WebSocketUpgrade,
     },
-    http::{header, HeaderMap, Method, StatusCode, Uri},
+    http::{header, StatusCode},
     response::{IntoResponse, Response},
     routing::any,
     Router,
@@ -17,13 +17,18 @@ use std::{
     time::Duration,
 };
 use tokio::sync::{mpsc, oneshot, RwLock};
+use tower::ServiceExt;
 use tracing::{debug, error, info, warn};
+
+mod website;
 
 /// Application state shared across handlers
 #[derive(Clone)]
 struct AppState {
     /// Map of subdomain -> channel to send requests to client
     clients: Arc<RwLock<HashMap<String, ClientConnection>>>,
+    /// Routes served by the base domain, independent of connected tunnel clients.
+    website: Router,
 }
 
 /// Represents a connected client
@@ -52,6 +57,7 @@ async fn main() {
 
     let state = AppState {
         clients: Arc::new(RwLock::new(HashMap::new())),
+        website: website::router(),
     };
 
     let app = Router::new()
@@ -96,7 +102,7 @@ async fn root_handler(
         };
     }
 
-    http_handler(State(state), parts.method, parts.uri, parts.headers, body).await
+    http_handler(State(state), Request::from_parts(parts, body)).await
 }
 
 /// Handle a WebSocket connection
@@ -280,16 +286,11 @@ async fn handle_socket(socket: WebSocket, state: AppState, addr: SocketAddr) {
     state.clients.write().await.remove(&subdomain);
 }
 
-/// Handle incoming HTTP requests and forward to clients
-async fn http_handler(
-    State(state): State<AppState>,
-    method: Method,
-    uri: Uri,
-    headers: HeaderMap,
-    body: axum::body::Body,
-) -> Response {
+/// Serve the base-domain website or forward requests to tunnel clients.
+async fn http_handler(State(state): State<AppState>, request: Request) -> Response {
     // This tunnel supports origin-form targets only, not proxy or CONNECT targets.
     // Check before reading the body or queueing work for a client.
+    let uri = request.uri();
     if uri.scheme().is_some() || uri.authority().is_some() || !uri.path().starts_with('/') {
         return (
             StatusCode::BAD_REQUEST,
@@ -298,13 +299,18 @@ async fn http_handler(
             .into_response();
     }
 
-    // Extract subdomain from Host header
-    let host = match headers.get("host") {
+    let host = match request.headers().get(header::HOST) {
         Some(host) => host.to_str().unwrap_or(""),
         None => {
             return (StatusCode::BAD_REQUEST, "Missing Host header").into_response();
         }
     };
+
+    // Only the base domain serves website routes. App paths, including /ping,
+    // belong to their local apps. Router's error type is Infallible.
+    if website::matches_host(host) {
+        return state.website.oneshot(request).await.unwrap();
+    }
 
     // Extract subdomain (e.g., "slack-webhook" from "slack-webhook.tunnel.winthermoen.no")
     let subdomain = match host.split('.').next() {
@@ -314,7 +320,12 @@ async fn http_handler(
         }
     };
 
-    debug!("Forwarding {} {} to subdomain: {}", method, uri, subdomain);
+    debug!(
+        "Forwarding {} {} to subdomain: {}",
+        request.method(),
+        uri,
+        subdomain
+    );
 
     // Find client for subdomain
     let clients = state.clients.read().await;
@@ -328,6 +339,8 @@ async fn http_handler(
     };
     drop(clients);
 
+    let (parts, body) = request.into_parts();
+
     // Read body
     let body_bytes = match axum::body::to_bytes(body, usize::MAX).await {
         Ok(bytes) => bytes.to_vec(),
@@ -338,7 +351,8 @@ async fn http_handler(
     };
 
     // Convert headers to HashMap
-    let headers_map: HashMap<String, String> = headers
+    let headers_map: HashMap<String, String> = parts
+        .headers
         .iter()
         .map(|(k, v)| (k.to_string(), v.to_str().unwrap_or("").to_string()))
         .collect();
@@ -358,8 +372,8 @@ async fn http_handler(
     // Send request to client
     let request = ServerMessage::HttpRequest {
         request_id: request_id.clone(),
-        method: method.to_string(),
-        uri: uri.to_string(),
+        method: parts.method.to_string(),
+        uri: parts.uri.to_string(),
         headers: headers_map,
         body: body_bytes,
     };

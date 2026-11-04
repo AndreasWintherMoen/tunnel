@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="Tunnel forwards webhooks to your local development server.">
+    <title>Tunnel</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        font-family: system-ui, sans-serif;
+        background: #f5f4ef;
+        color: #202d28;
+      }
+      * { box-sizing: border-box; }
+      body {
+        min-height: 100svh;
+        margin: 0;
+        display: grid;
+        place-items: center;
+        padding: 2rem;
+      }
+      main { width: 100%; max-width: 34rem; }
+      .mark {
+        width: 3rem;
+        height: 3rem;
+        border: 3px solid #39745b;
+        border-bottom: 0;
+        border-radius: 50% 50% 0 0;
+        margin-bottom: 2rem;
+      }
+      h1 {
+        font-size: clamp(3rem, 10vw, 4.5rem);
+        font-weight: 650;
+        letter-spacing: -0.05em;
+        margin: 0 0 1rem;
+      }
+      p { font-size: 1.2rem; line-height: 1.6; margin: 0 0 2rem; }
+      a {
+        display: inline-block;
+        color: #285a44;
+        font-weight: 600;
+        text-underline-offset: 0.3em;
+        padding-block: 0.75rem;
+      }
+      a:hover { text-decoration-thickness: 2px; }
+      a:focus-visible { outline: 2px solid currentColor; outline-offset: 6px; }
+      @media (prefers-color-scheme: dark) {
+        :root { background: #17221d; color: #f5f4ef; }
+        .mark { border-color: #9ac6ad; }
+        a { color: #9ac6ad; }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <div class="mark" aria-hidden="true"></div>
+      <h1>Tunnel</h1>
+      <p>Forward webhooks to your local development server.</p>
+      <a href="/ping">Check tunnel service <span aria-hidden="true">&rarr;</span></a>
+    </main>
+  </body>
+</html>
