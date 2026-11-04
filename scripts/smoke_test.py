@@ -173,6 +173,17 @@ def main():
                 require(request(subdomain)[0] == 404, "Missing tunnel should return 404")
                 require(request(subdomain, "/")[0] == 404, "Missing root tunnel should return 404")
 
+                unsupported_targets = (
+                    ("GET", f"@127.0.0.1:{upstream.server_port}"),
+                    ("CONNECT", f"127.0.0.1:{upstream.server_port}"),
+                    ("GET", f"http://127.0.0.1:{upstream.server_port}/private"),
+                    ("OPTIONS", "*"),
+                )
+                # With no registered client, 400 proves server-side rejection.
+                for method, target in unsupported_targets:
+                    require(request(subdomain, target, method)[0] == 400,
+                            f"Server should reject {method} {target} before looking up a tunnel")
+
                 client_args = [
                     binaries["tunnel-client"], str(upstream.server_port), subdomain,
                     "--server", SERVER_URL,
@@ -187,10 +198,18 @@ def main():
                 require(status == 200 and body == b"local endpoint ready", "GET failed")
                 require(headers.get("x-smoke-method") == "GET", "GET method changed")
 
-                for path in ("/", "/?signature=a%2Bb&retry=1"):
+                for method, target in unsupported_targets:
+                    status, headers, _ = request(subdomain, target, method)
+                    require(status == 400, f"Unsupported target should return 400: {method} {target}")
+                    require("x-smoke-path" not in headers, "Unsupported target reached the local endpoint")
+
+                for path in (
+                    "/", "/?signature=a%2Bb&retry=1", "/hooks/user@example.com//event",
+                    "/@127.0.0.1:1/private", "/hooks//event?next=http://127.0.0.1:1/@user",
+                ):
                     status, headers, body = request(subdomain, path)
                     require(status == 200 and body == b"local endpoint ready", f"GET {path} failed")
-                    require(headers.get("x-smoke-path") == path, "Root path/query changed")
+                    require(headers.get("x-smoke-path") == path, "Path/query changed")
 
                 # Some proxies set Connection: upgrade even for ordinary HTTP.
                 status, _, body = request(subdomain, "/", headers={"Connection": "upgrade"})
@@ -243,7 +262,7 @@ def main():
                     lambda: request(subdomain)[0] == 404,
                     {"server": server},
                 )
-                print("PASS: root/path forwarding, binary bodies, WebSocket registration/rejection, conflict, 404, 502, and disconnect cleanup")
+                print("PASS: root/path forwarding, request-target rejection, binary bodies, WebSocket registration/rejection, conflict, 404, 502, and disconnect cleanup")
             except BaseException:
                 for log in sorted(log_dir.glob("*.log")):
                     print(f"\n--- {log.name} ---\n{log.read_text(errors='replace')}", file=sys.stderr)

@@ -79,14 +79,16 @@ The printed public tunnel URL currently always uses `tunnel.winthermoen.no`, eve
 
 ## Local development and verification
 
-Run the protocol tests and local smoke test:
+Run the workspace tests and local smoke test:
 
 ```bash
 cargo test --workspace --locked
 python3.15 scripts/smoke_test.py
 ```
 
-GitHub Actions runs the protocol tests, local smoke test, and a separate dependency advisory check on pushes, pull requests, and manual runs. CI explicitly selects Python 3.15 for the smoke test. See the [CI workflow](.github/workflows/ci.yml) for its configuration.
+GitHub Actions runs the workspace tests, local smoke test, and a separate dependency advisory check on pushes, pull requests, and manual runs. CI explicitly selects Python 3.15 for the smoke test. See the [CI workflow](.github/workflows/ci.yml) for its configuration.
+
+The workspace tests include a real-client regression test with a mock WebSocket server and two loopback destinations. It verifies that unsupported targets open no HTTP connections and that valid paths containing `@` or `//` retain their path/query and reach only the configured port, even when the tunnel server's validation is bypassed.
 
 The advisory check uses `cargo-audit` 0.22.2 to check `Cargo.lock` against the current RustSec database. It fails on vulnerabilities and warnings, including unsound or unmaintained dependencies and yanked releases. To run the same check locally:
 
@@ -101,6 +103,7 @@ The smoke test uses Python 3.15 with no third-party Python packages. Make defaul
 
 - WebSocket registration and malformed handshake rejection.
 - GET and POST forwarding at `/` and other paths, including query strings; HEAD and OPTIONS at `/`.
+- HTTP 400 rejection of authority-form, absolute-form, and `*` targets, before and after client registration; forwarding of paths containing `@` and `//`.
 - POST method, path/query, request header, and binary body forwarding.
 - Response status, header, and binary body forwarding.
 - Missing tunnel (404), duplicate registration rejection, unavailable local service (502), and tunnel removal after the client exits.
@@ -138,6 +141,7 @@ Run the sample HTTP server from the repository root for this example. Port 2999 
 - Registration and pending responses live in memory. Requests are matched to responses by UUID; the server waits up to 30 seconds after queueing a request.
 - The server sends WebSocket pings every 25 seconds and the client responds. There is no missed-pong deadline or automatic client reconnection.
 - The client handles one forwarded request at a time. It replaces the original Host header and supports GET, POST, PUT, DELETE, PATCH, HEAD, and OPTIONS; other method names currently fall back to GET.
+- Forwarding accepts only origin-form request targets: a path beginning with `/` and an optional query. Authority-form targets (including CONNECT), absolute URLs, and `*` are rejected with HTTP 400. The client independently validates protocol targets and constructs the destination with a fixed `http` scheme and `localhost:PORT` authority; `@` and `//` in paths cannot select another destination.
 - Request/response bodies are buffered in full. Header maps store one string per name, so repeated headers are not preserved. Streaming and downstream WebSocket proxying are not implemented.
 - There is no authentication or persistent subdomain ownership. Knowing or guessing an available subdomain is enough to claim it.
 
@@ -145,7 +149,7 @@ Run the sample HTTP server from the repository root for this example. Port 2999 
 
 | Result | Meaning |
 | --- | --- |
-| HTTP 400 | Missing/invalid Host header or unreadable request body |
+| HTTP 400 | Invalid/unsupported request target, missing/invalid Host header, or unreadable request body |
 | HTTP 404 | No connected client for the selected tunnel |
 | HTTP 500 | Forwarding/channel failure or a client-side request/response handling error |
 | HTTP 502 | Client could not connect to the local HTTP service |

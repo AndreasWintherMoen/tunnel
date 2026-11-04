@@ -49,6 +49,7 @@ The smoke test uses Python 3.15 and needs free port 2999. CI explicitly selects 
 - The server waits 30 seconds for a forwarded response. Disconnects during that wait can surface as a timeout; cleanup is not always immediate.
 - Heartbeat pings run every 25 seconds; there is no missed-pong timeout or client reconnection.
 - The client processes requests serially. Bodies are fully buffered and repeated headers collapse into a single map entry. See the README for supported methods and other forwarding limitations.
+- Only origin-form path/query targets are forwarded; authority-form, absolute-form, and `*` targets return HTTP 400. The client must validate protocol targets independently and construct the fixed localhost destination structurally. `client/tests/request_targets.rs` tests this boundary with the real client and a mock WebSocket server.
 - Logging is already implemented. `RUST_LOG=tunnel_server=debug` and `RUST_LOG=tunnel_client=debug` use the correct module names.
 
 ## Deployment context

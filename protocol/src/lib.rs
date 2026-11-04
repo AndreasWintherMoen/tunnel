@@ -33,6 +33,7 @@ pub enum ServerMessage {
     HttpRequest {
         request_id: String,
         method: String,
+        /// Origin-form path and optional query (e.g. `/webhook?retry=1`), never an authority or URL.
         uri: String,
         headers: HashMap<String, String>,
         #[serde(with = "serde_bytes_base64")]

@@ -210,6 +210,23 @@ async fn main() {
     info!("Tunnel closed");
 }
 
+/// Keep untrusted request targets confined to the path/query of the configured destination.
+fn local_request_uri(port: u16, target: &str) -> Option<hyper::Uri> {
+    // Only origin-form is supported. Reject fragments explicitly because the URI
+    // parser would otherwise silently discard them. Leading // and @ within a
+    // path are valid here: they never participate in authority parsing.
+    if !target.starts_with('/') || target.contains('#') {
+        return None;
+    }
+
+    hyper::Uri::builder()
+        .scheme("http")
+        .authority(format!("localhost:{port}"))
+        .path_and_query(target)
+        .build()
+        .ok()
+}
+
 /// Forward an HTTP request to localhost
 async fn forward_request(
     client: &Client<hyper_util::client::legacy::connect::HttpConnector, Full<Bytes>>,
@@ -220,8 +237,16 @@ async fn forward_request(
     headers: HashMap<String, String>,
     body: Vec<u8>,
 ) -> ClientMessage {
-    // Build request to localhost
-    let url = format!("http://localhost:{}{}", port, uri);
+    // Validate here even when the tunnel server has already checked the target.
+    let Some(local_uri) = local_request_uri(port, uri) else {
+        warn!("Rejected invalid or unsupported request target");
+        return ClientMessage::HttpResponse {
+            request_id: request_id.to_string(),
+            status: 400,
+            headers: HashMap::new(),
+            body: b"Invalid request target: expected an origin-form path and query".to_vec(),
+        };
+    };
 
     let method = match method {
         "GET" => hyper::Method::GET,
@@ -234,7 +259,7 @@ async fn forward_request(
         _ => hyper::Method::GET,
     };
 
-    let mut request_builder = Request::builder().method(method).uri(&url);
+    let mut request_builder = Request::builder().method(method).uri(local_uri);
 
     // Add headers (skip Host header as it will be set automatically)
     for (key, value) in headers {

@@ -288,6 +288,16 @@ async fn http_handler(
     headers: HeaderMap,
     body: axum::body::Body,
 ) -> Response {
+    // This tunnel supports origin-form targets only, not proxy or CONNECT targets.
+    // Check before reading the body or queueing work for a client.
+    if uri.scheme().is_some() || uri.authority().is_some() || !uri.path().starts_with('/') {
+        return (
+            StatusCode::BAD_REQUEST,
+            "Invalid request target: expected an origin-form path and query",
+        )
+            .into_response();
+    }
+
     // Extract subdomain from Host header
     let host = match headers.get("host") {
         Some(host) => host.to_str().unwrap_or(""),
