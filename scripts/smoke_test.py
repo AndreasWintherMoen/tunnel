@@ -118,6 +118,12 @@ class EchoHandler(BaseHTTPRequestHandler):
         body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
         self.reply(201, body)
 
+    def do_HEAD(self):
+        self.reply(200, b"local endpoint ready")
+
+    def do_OPTIONS(self):
+        self.reply(204, b"")
+
     def reply(self, status, body):
         self.send_response(status)
         self.send_header("Content-Length", str(len(body)))
@@ -127,7 +133,8 @@ class EchoHandler(BaseHTTPRequestHandler):
         self.send_header("X-Smoke-Request", self.headers.get("X-Smoke-Request", ""))
         self.send_header("X-Smoke-Response", "from-local-endpoint")
         self.end_headers()
-        self.wfile.write(body)
+        if self.command != "HEAD":
+            self.wfile.write(body)
 
     def log_message(self, format, *args):
         pass
@@ -164,6 +171,7 @@ def main():
                 server = start("server", [binaries["tunnel-server"]])
                 wait_for("server startup", server_listening, {"server": server})
                 require(request(subdomain)[0] == 404, "Missing tunnel should return 404")
+                require(request(subdomain, "/")[0] == 404, "Missing root tunnel should return 404")
 
                 client_args = [
                     binaries["tunnel-client"], str(upstream.server_port), subdomain,
@@ -179,21 +187,43 @@ def main():
                 require(status == 200 and body == b"local endpoint ready", "GET failed")
                 require(headers.get("x-smoke-method") == "GET", "GET method changed")
 
-                path = "/webhook?signature=a%2Bb&retry=1"
+                for path in ("/", "/?signature=a%2Bb&retry=1"):
+                    status, headers, body = request(subdomain, path)
+                    require(status == 200 and body == b"local endpoint ready", f"GET {path} failed")
+                    require(headers.get("x-smoke-path") == path, "Root path/query changed")
+
+                # Some proxies set Connection: upgrade even for ordinary HTTP.
+                status, _, body = request(subdomain, "/", headers={"Connection": "upgrade"})
+                require(status == 200 and body == b"local endpoint ready", "Plain root GET treated as WebSocket")
+
+                for method, expected_status in (("HEAD", 200), ("OPTIONS", 204)):
+                    status, headers, body = request(subdomain, "/", method)
+                    require(status == expected_status and body == b"", f"Root {method} failed")
+                    require(headers.get("x-smoke-method") == method, f"Root {method} method changed")
+                    require(headers.get("x-smoke-path") == "/", f"Root {method} path changed")
+
+                # A WebSocket attempt without a key must still be rejected by the server.
+                status, headers, _ = request(subdomain, "/", headers={
+                    "Connection": "Upgrade", "Upgrade": "WebSocket", "Sec-WebSocket-Version": "13",
+                })
+                require(status == 400, "Malformed WebSocket handshake should return 400")
+                require("x-smoke-path" not in headers, "Malformed handshake reached the local endpoint")
+
                 payload = b"\x00binary webhook\xff\r\n" + bytes(range(256))
-                status, headers, body = request(
-                    subdomain, path, "POST", payload,
-                    {"Content-Type": "application/octet-stream", "X-Smoke-Request": subdomain},
-                )
-                require(status == 201, f"Expected upstream status 201, got {status}")
-                require(body == payload, "Binary request/response body changed")
-                for name, expected in {
-                    "x-smoke-method": "POST",
-                    "x-smoke-path": path,
-                    "x-smoke-request": subdomain,
-                    "x-smoke-response": "from-local-endpoint",
-                }.items():
-                    require(headers.get(name) == expected, f"Forwarding changed {name}")
+                for path in ("/", "/?signature=a%2Bb&retry=1", "/webhook?signature=a%2Bb&retry=1"):
+                    status, headers, body = request(
+                        subdomain, path, "POST", payload,
+                        {"Content-Type": "application/octet-stream", "X-Smoke-Request": subdomain},
+                    )
+                    require(status == 201, f"POST {path}: expected upstream status 201, got {status}")
+                    require(body == payload, "Binary request/response body changed")
+                    for name, expected in {
+                        "x-smoke-method": "POST",
+                        "x-smoke-path": path,
+                        "x-smoke-request": subdomain,
+                        "x-smoke-response": "from-local-endpoint",
+                    }.items():
+                        require(headers.get(name) == expected, f"Forwarding changed {name}")
 
                 duplicate = start("duplicate-client", client_args)
                 require(duplicate.wait(timeout=5) != 0, "Duplicate registration succeeded")
@@ -213,7 +243,7 @@ def main():
                     lambda: request(subdomain)[0] == 404,
                     {"server": server},
                 )
-                print("PASS: forwarding, binary bodies, registration conflict, 404, 502, and disconnect cleanup")
+                print("PASS: root/path forwarding, binary bodies, WebSocket registration/rejection, conflict, 404, 502, and disconnect cleanup")
             except BaseException:
                 for log in sorted(log_dir.glob("*.log")):
                     print(f"\n--- {log.name} ---\n{log.read_text(errors='replace')}", file=sys.stderr)

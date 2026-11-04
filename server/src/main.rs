@@ -1,11 +1,11 @@
 use axum::{
     extract::{
         ws::{Message, WebSocket},
-        ConnectInfo, State, WebSocketUpgrade,
+        ConnectInfo, FromRequestParts, Request, State, WebSocketUpgrade,
     },
-    http::{HeaderMap, Method, StatusCode, Uri},
+    http::{header, HeaderMap, Method, StatusCode, Uri},
     response::{IntoResponse, Response},
-    routing::{any, get},
+    routing::any,
     Router,
 };
 use futures_util::{SinkExt, StreamExt};
@@ -55,7 +55,7 @@ async fn main() {
     };
 
     let app = Router::new()
-        .route("/", get(websocket_handler))
+        .route("/", any(root_handler))
         .fallback(any(http_handler))
         .with_state(state)
         .layer(tower_http::trace::TraceLayer::new_for_http());
@@ -73,14 +73,30 @@ async fn main() {
     .unwrap();
 }
 
-/// Handle WebSocket connections from clients
-async fn websocket_handler(
-    ws: WebSocketUpgrade,
+/// Accept tunnel WebSocket connections and forward ordinary HTTP at the same path.
+async fn root_handler(
     State(state): State<AppState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
-) -> impl IntoResponse {
-    info!("Client connecting from {}", addr);
-    ws.on_upgrade(move |socket| handle_socket(socket, state, addr))
+    request: Request,
+) -> Response {
+    let (mut parts, body) = request.into_parts();
+
+    if parts
+        .headers
+        .get(header::UPGRADE)
+        .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"websocket"))
+    {
+        // Keep malformed WebSocket handshakes as errors rather than forwarding them.
+        return match WebSocketUpgrade::from_request_parts(&mut parts, &state).await {
+            Ok(ws) => {
+                info!("Client connecting from {}", addr);
+                ws.on_upgrade(move |socket| handle_socket(socket, state, addr))
+            }
+            Err(rejection) => rejection.into_response(),
+        };
+    }
+
+    http_handler(State(state), parts.method, parts.uri, parts.headers, body).await
 }
 
 /// Handle a WebSocket connection

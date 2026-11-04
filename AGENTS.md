@@ -42,7 +42,7 @@ The smoke test needs Python 3.9+ and free port 2999. It builds the binaries, use
 
 ## Behavior to account for when changing code
 
-- The server binds to `127.0.0.1:2999`. The WebSocket endpoint is `/`, and root HTTP requests are not forwarded. Other paths use the first Host label to select a tunnel.
+- The server binds to `127.0.0.1:2999`. The WebSocket endpoint is `/`, selected by `Upgrade: websocket`; malformed handshakes are rejected. Ordinary HTTP requests at all paths, including `/`, use the first Host label to select a tunnel.
 - There is no authentication, subdomain validation, or persistent ownership. Duplicate claims are rejected in a JSON registration response, not with HTTP 409.
 - The server waits 30 seconds for a forwarded response. Disconnects during that wait can surface as a timeout; cleanup is not always immediate.
 - Heartbeat pings run every 25 seconds; there is no missed-pong timeout or client reconnection.

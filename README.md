@@ -63,7 +63,8 @@ GitHub Actions runs the protocol tests and local smoke test automatically. See t
 
 The smoke test requires Python 3.9+ with no third-party Python packages. It builds both binaries with `--locked`, starts the server on `127.0.0.1:2999`, starts a sample HTTP endpoint on a free loopback port, and connects a client using an explicit local WebSocket URL. It checks:
 
-- Registration and GET forwarding.
+- WebSocket registration and malformed handshake rejection.
+- GET and POST forwarding at `/` and other paths, including query strings; HEAD and OPTIONS at `/`.
 - POST method, path/query, request header, and binary body forwarding.
 - Response status, header, and binary body forwarding.
 - Missing tunnel (404), duplicate registration rejection, unavailable local service (502), and tunnel removal after the client exits.
@@ -86,7 +87,7 @@ python3 -m http.server 3000 --bind 127.0.0.1
 cargo run --locked --bin tunnel-client -- 3000 local --server ws://127.0.0.1:2999/
 ```
 
-Then request a non-root path using a Host header to select the tunnel:
+Then request a path using a Host header to select the tunnel:
 
 ```bash
 curl -i -H 'Host: local.tunnel.winthermoen.no' http://127.0.0.1:2999/README.md
@@ -97,7 +98,7 @@ Run the sample HTTP server from the repository root for this example. Port 2999 
 ## Current behavior and limitations
 
 - The server binds to `127.0.0.1:2999`; this is currently hardcoded. It selects the tunnel using the first label of the HTTP Host header.
-- `/` is reserved for the WebSocket connection. Ordinary HTTP requests to `/` are not forwarded; use a non-root webhook path.
+- Ordinary HTTP requests are forwarded at every path, including `/`. At `/`, requests with `Upgrade: websocket` instead establish the tunnel client's WebSocket connection; malformed handshakes are rejected.
 - Registration and pending responses live in memory. Requests are matched to responses by UUID; the server waits up to 30 seconds after queueing a request.
 - The server sends WebSocket pings every 25 seconds and the client responds. There is no missed-pong deadline or automatic client reconnection.
 - The client handles one forwarded request at a time. It replaces the original Host header and supports GET, POST, PUT, DELETE, PATCH, HEAD, and OPTIONS; other method names currently fall back to GET.
