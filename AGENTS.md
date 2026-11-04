@@ -1,84 +1,54 @@
 # AGENTS.md
 
-This file provides guidance for AI agents (like Claude Code) working on this project.
+## Scope and sources of context
 
-## Project Overview
+Tunnel is a personal, noncommercial HTTP tunneling tool for forwarding webhooks to local development servers. It is unlikely to have other users. Upcoming features will be discussed with the owner; the old plan's future-feature list is not an approved backlog.
 
-**Tunnel** is a custom HTTP tunneling service (ngrok alternative) written in Rust. It forwards incoming webhooks from `*.tunnel.winthermoen.no` to local development servers.
+Read [README.md](README.md) for current commands, behavior, limitations, and brief deployment notes. [implementation-plan.md](implementation-plan.md) is historical design context and contains superseded CLI/endpoint details. Ask about product intent or VM details that cannot be established from code; do not invent them.
 
-**Full details**: See `implementation-plan.md` for complete architecture and implementation plan.
+## Architecture and code map
 
-## Quick Architecture
-
-```
-Webhook → nginx (VM) → Server (Rust) → [WebSocket] → Client (Rust) → localhost:PORT
+```text
+Webhook → nginx on VM → tunnel-server → WebSocket → tunnel-client → localhost:PORT
 ```
 
-- **Server**: Runs on cloud VM, receives webhooks, forwards via WebSocket
-- **Client**: CLI tool on local machine, forwards to localhost
-- **Protocol**: Shared message types for WebSocket communication
+- `server/src/main.rs`: axum server, WebSocket registration, in-memory subdomain registry, HTTP forwarding, pending response channels, and heartbeat sender.
+- `client/src/main.rs`: clap arguments, WebSocket client, and Hyper forwarding to localhost.
+- `protocol/src/lib.rs`: serde message enums, base64 body encoding, 30-second response timeout, and protocol tests.
+- `scripts/smoke_test.py`: local end-to-end verification with the real client/server binaries and a sample HTTP endpoint.
+- `.github/workflows/ci.yml`: protocol and smoke tests on GitHub-hosted Ubuntu for pushes, pull requests, and manual runs; no VM access or deployment.
 
-## Project Structure
+The server maps a subdomain to a request channel and pending UUID/oneshot response channels, protected by Tokio locks. Protocol messages are JSON with a snake_case `type` tag: `register`, `register_response`, `http_request`, and `http_response`. Byte bodies are base64 strings.
 
+## Commands
+
+```bash
+cargo build --locked --workspace
+cargo build --locked --release --bin tunnel-server
+cargo build --locked --release --bin tunnel-client
+cargo test --workspace --locked
+python3 scripts/smoke_test.py
 ```
-tunnel/
-├── protocol/       # Shared library (message types, constants)
-├── server/         # Server binary (runs on VM)
-└── client/         # Client CLI binary (runs locally)
+
+Package names are `server`, `client`, and `protocol`; binary names are `tunnel-server` and `tunnel-client`. Keep `Cargo.lock` in version control and use `--locked` for ordinary builds/tests.
+
+The client syntax is `tunnel-client <PORT> [SUBDOMAIN] [--server <SERVER>]`. The default server is `wss://tunnel.winthermoen.no/`. For local work, explicitly select loopback:
+
+```bash
+cargo run --locked --bin tunnel-client -- 3000 local --server ws://127.0.0.1:2999/
 ```
 
-This is a Cargo workspace with three packages.
+The smoke test needs Python 3.9+ and free port 2999. It builds the binaries, uses only local HTTP/WebSocket connections, and cleans up its children. Do not run multiple smoke tests concurrently or point tests at the VM by default. Independent read-only checks can run concurrently; Cargo build/test commands sharing a target directory should run in sequence to avoid contention.
 
-## Key Concepts
+## Behavior to account for when changing code
 
-### Subdomain Routing
-- Client claims a subdomain (e.g., `slack-webhook`)
-- Server maintains `HashMap<subdomain, WebSocketSender>`
-- Incoming requests extracted from `Host` header → routed to appropriate client
+- The server binds to `127.0.0.1:2999`. The WebSocket endpoint is `/`, and root HTTP requests are not forwarded. Other paths use the first Host label to select a tunnel.
+- There is no authentication, subdomain validation, or persistent ownership. Duplicate claims are rejected in a JSON registration response, not with HTTP 409.
+- The server waits 30 seconds for a forwarded response. Disconnects during that wait can surface as a timeout; cleanup is not always immediate.
+- Heartbeat pings run every 25 seconds; there is no missed-pong timeout or client reconnection.
+- The client processes requests serially. Bodies are fully buffered and repeated headers collapse into a single map entry. See the README for supported methods and other forwarding limitations.
+- Logging is already implemented. `RUST_LOG=tunnel_server=debug` and `RUST_LOG=tunnel_client=debug` use the correct module names.
 
-### Request/Response Flow
-- Server generates unique `request_id` (UUID) for each HTTP request
-- Request serialized and sent via WebSocket to client
-- Client forwards to `localhost:PORT`, sends response back
-- Server matches response via `request_id`, returns to original caller
+## Deployment context
 
-### WebSocket Protocol
-Message types defined in `protocol/src/lib.rs`:
-- `Register` / `RegisterResponse` - Subdomain claiming
-- `HttpRequest` / `HttpResponse` - Request/response forwarding
-
-## Important Details
-
-- **Port**: Server listens on `localhost:2999` (nginx proxies to it)
-- **Timeout**: 30 seconds for client to respond
-- **Error codes**:
-  - 404: No client connected for subdomain
-  - 409: Subdomain already claimed
-  - 500: Client disconnected during request
-  - 504: Timeout
-- **No authentication**: Security through obscure subdomain names
-
-## Development Notes
-
-- Uses **Tokio** async runtime
-- Server uses **axum** web framework
-- Client uses **clap** for CLI parsing
-- All WebSocket messages are JSON-encoded (serde)
-
-## Testing
-
-The server is deployed on the user's VM at `tunnel.winthermoen.no`. nginx is already configured to forward `*.tunnel.winthermoen.no` → `localhost:2999`.
-
-To test locally:
-1. Build server: `cargo build --bin server`
-2. Build client: `cargo build --bin client`
-3. Run server on VM
-4. Run client: `./client --subdomain test --port 3000`
-5. Send request to `https://test.tunnel.winthermoen.no`
-
-## Future Plans
-
-Not yet implemented:
-- Web interface for subdomain management
-- Authentication system
-- Request logging/monitoring
+The owner SSHes to a Git checkout on the VM and pulls changes; systemd manages services. VM-specific unit names, installation paths, and the deployed binary revision are not recorded or verified here. Local development and verification need no VM access. Establish those details when a task actually involves deployment.

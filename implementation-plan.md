@@ -1,5 +1,9 @@
 # Tunnel Implementation Plan
 
+> Historical design from the initial implementation. The CLI, WebSocket endpoint,
+> and some behavior below have changed. Use [README.md](README.md) and the code for
+> current behavior. The future enhancements below are ideas, not an agreed roadmap.
+
 ## Overview
 Custom HTTP tunnel service (ngrok alternative) in Rust for forwarding webhooks to local development servers.
 

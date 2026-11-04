@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Protocol and smoke tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      CARGO_TERM_COLOR: always
+      RUST_BACKTRACE: "1"
+      RUSTUP_TOOLCHAIN: stable
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # The Ubuntu runner includes rustup, Python 3, and OpenSSL development tools.
+      - name: Prepare Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustc --version
+          cargo --version
+          python3 --version
+          pkg-config --modversion openssl
+
+      - name: Run protocol tests
+        run: cargo test --workspace --locked
+
+      - name: Run local end-to-end smoke test
+        run: python3 scripts/smoke_test.py

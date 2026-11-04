@@ -1,160 +1,142 @@
-# Tunnel - HTTP Tunnel Service
+# Tunnel
 
-A custom HTTP tunneling service (ngrok alternative) written in Rust. Forwards incoming webhooks from `*.tunnel.winthermoen.no` to local development servers.
+A personal, noncommercial HTTP tunneling tool written in Rust. It forwards webhooks from `*.tunnel.winthermoen.no` to a local development server.
 
-## Architecture
-
-```
-Webhook → nginx (VM) → Server (Rust) → [WebSocket] → Client (Rust) → localhost:PORT
+```text
+Webhook → nginx on VM → tunnel-server → WebSocket → tunnel-client → localhost:PORT
 ```
 
-- **Server**: Runs on cloud VM, receives webhooks, forwards via WebSocket
-- **Client**: CLI tool on local machine, forwards to localhost
-- **Protocol**: Shared message types for WebSocket communication
+## Project structure
 
-## Building
+| Package | Purpose |
+| --- | --- |
+| `server/` | axum server; binary named `tunnel-server` |
+| `client/` | clap CLI and Hyper HTTP forwarding; binary named `tunnel-client` |
+| `protocol/` | Shared JSON messages, base64 body encoding, and 30-second response timeout |
+| `scripts/smoke_test.py` | Local end-to-end test using the real binaries |
+
+[AGENTS.md](AGENTS.md) gives coding agents a short orientation. [implementation-plan.md](implementation-plan.md) is the original design, retained as historical context; its commands and planned features are not the current specification or an agreed roadmap.
+
+## Build
+
+Install Rust/Cargo, then run:
 
 ```bash
-# Build all packages
-cargo build --release
-
-# Or build individually
-cargo build --release --bin tunnel-server
-cargo build --release --bin tunnel-client
+cargo build --locked --release --workspace
 ```
 
-Binaries will be in `target/release/`:
-- `tunnel-server` - Server binary for your VM
-- `tunnel-client` - Client CLI for local machine
+The binaries are `target/release/tunnel-server` and `target/release/tunnel-client` with Cargo's default target directory. Individual builds use `--bin tunnel-server` or `--bin tunnel-client`.
 
-## Usage
+`Cargo.lock` pins the dependency versions used for this baseline. Keep it in version control, use `--locked` for normal builds/tests, and update dependencies deliberately. The client uses native TLS, so the build host also needs its platform's TLS development prerequisites (typically OpenSSL development headers and pkg-config on Linux).
 
-### 1. Run the Server (on your VM)
+## Use the deployed server
+
+With your local application listening on port 3000:
 
 ```bash
-./tunnel-server
+./target/release/tunnel-client 3000 slack-webhook
 ```
 
-The server will listen on `localhost:2999`. Make sure nginx is configured to forward `*.tunnel.winthermoen.no` to this port.
+Requests to `https://slack-webhook.tunnel.winthermoen.no/webhook` are forwarded to `http://localhost:3000/webhook`.
 
-### 2. Run the Client (on your local machine)
+```text
+tunnel-client <PORT> [SUBDOMAIN] [--server <SERVER>]
+```
+
+- `PORT` is required and positional.
+- `SUBDOMAIN` is optional and positional; omitting it generates an eight-character lowercase alphanumeric name.
+- `--server` / `-s` defaults to `tunnel.winthermoen.no`. A value without a WebSocket scheme gets `wss://` prepended. For plain local connections, explicitly use `ws://127.0.0.1:2999/`.
+- The WebSocket endpoint is `/`, not `/tunnel`.
+
+The printed public tunnel URL currently always uses `tunnel.winthermoen.no`, even when `--server` points to a local or custom server.
+
+## Local development and verification
+
+Run the protocol tests and local smoke test:
 
 ```bash
-./tunnel-client --subdomain slack-webhook --port 3000
+cargo test --workspace --locked
+python3 scripts/smoke_test.py
 ```
 
-**Arguments:**
-- `--subdomain` / `-s`: Subdomain to claim (e.g., `slack-webhook`)
-- `--port` / `-p`: Local port to forward requests to (e.g., `3000`)
-- `--server` / `-s`: (Optional) Server WebSocket URL. Default: `ws://localhost:2999/tunnel`
+GitHub Actions runs the protocol tests and local smoke test automatically. See the [CI workflow](.github/workflows/ci.yml) for its configuration.
 
-For production, use:
-```bash
-./tunnel-client --subdomain slack-webhook --port 3000 --server wss://tunnel.winthermoen.no/tunnel
-```
+The smoke test requires Python 3.9+ with no third-party Python packages. It builds both binaries with `--locked`, starts the server on `127.0.0.1:2999`, starts a sample HTTP endpoint on a free loopback port, and connects a client using an explicit local WebSocket URL. It checks:
 
-### 3. Test the Tunnel
+- Registration and GET forwarding.
+- POST method, path/query, request header, and binary body forwarding.
+- Response status, header, and binary body forwarding.
+- Missing tunnel (404), duplicate registration rejection, unavailable local service (502), and tunnel removal after the client exits.
 
-Once the client is connected, you can send requests to:
-```
-https://slack-webhook.tunnel.winthermoen.no
-```
+All test HTTP/WebSocket traffic stays on loopback; no VM, DNS setup, or nginx is needed. Cargo may download locked dependencies on the first build. The script refuses to run if port 2999 is occupied, bounds startup/request waits, prints child-process logs on failure, and cleans up its processes and temporary files. Run only one smoke test at a time because the server's port is fixed.
 
-These will be forwarded to `localhost:3000` on your local machine.
+These checks do not cover nginx/TLS, the 30-second timeout, long-lived heartbeats, concurrent load, or every HTTP edge case.
 
-## Development
-
-### Project Structure
-
-```
-tunnel/
-├── protocol/       # Shared library (message types, constants)
-├── server/         # Server binary (runs on VM)
-└── client/         # Client CLI binary (runs locally)
-```
-
-### Running Tests
+For manual testing, run these in separate terminals:
 
 ```bash
-cargo test --all
+cargo run --locked --bin tunnel-server
 ```
-
-### Logging
-
-Set the `RUST_LOG` environment variable for debug logging:
 
 ```bash
-# Server
-RUST_LOG=server=debug ./tunnel-server
-
-# Client
-RUST_LOG=client=debug ./tunnel-client --subdomain test --port 3000
+python3 -m http.server 3000 --bind 127.0.0.1
 ```
 
-## Error Codes
-
-- **404**: No client connected for subdomain
-- **409**: Subdomain already claimed by another client
-- **500**: Client disconnected during request processing
-- **502**: Failed to connect to localhost (client-side error)
-- **504**: Request timeout (30 seconds)
-
-## nginx Configuration
-
-Your nginx should already be configured, but for reference:
-
-```nginx
-server {
-    listen 443 ssl http2;
-    server_name *.tunnel.winthermoen.no;
-
-    location / {
-        proxy_pass http://localhost:2999;
-        include /etc/nginx/proxy_params;
-        proxy_redirect off;
-
-        # WebSocket support
-        proxy_http_version 1.1;
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection "upgrade";
-
-        proxy_read_timeout 86400;
-        proxy_send_timeout 86400;
-    }
-
-    ssl_certificate /etc/letsencrypt/live/tunnel.winthermoen.no/fullchain.pem;
-    ssl_certificate_key /etc/letsencrypt/live/tunnel.winthermoen.no/privkey.pem;
-}
+```bash
+cargo run --locked --bin tunnel-client -- 3000 local --server ws://127.0.0.1:2999/
 ```
 
-## Future Enhancements
+Then request a non-root path using a Host header to select the tunnel:
 
-- Web interface for subdomain management
-- Authentication system
-- Request logging/monitoring
-- Support for WebSocket proxying through the tunnel
-- Multiple tunnels per client
-- Persistent subdomain reservations
+```bash
+curl -i -H 'Host: local.tunnel.winthermoen.no' http://127.0.0.1:2999/README.md
+```
 
-## Troubleshooting
+Run the sample HTTP server from the repository root for this example. Port 2999 must be free before starting the tunnel server.
 
-### Client can't connect to server
+## Current behavior and limitations
 
-1. Check if the server is running
-2. Verify network connectivity
-3. Check if nginx is properly forwarding to port 2999
+- The server binds to `127.0.0.1:2999`; this is currently hardcoded. It selects the tunnel using the first label of the HTTP Host header.
+- `/` is reserved for the WebSocket connection. Ordinary HTTP requests to `/` are not forwarded; use a non-root webhook path.
+- Registration and pending responses live in memory. Requests are matched to responses by UUID; the server waits up to 30 seconds after queueing a request.
+- The server sends WebSocket pings every 25 seconds and the client responds. There is no missed-pong deadline or automatic client reconnection.
+- The client handles one forwarded request at a time. It replaces the original Host header and supports GET, POST, PUT, DELETE, PATCH, HEAD, and OPTIONS; other method names currently fall back to GET.
+- Request/response bodies are buffered in full. Header maps store one string per name, so repeated headers are not preserved. Streaming and downstream WebSocket proxying are not implemented.
+- There is no authentication or persistent subdomain ownership. Knowing or guessing an available subdomain is enough to claim it.
 
-### Subdomain conflict (409)
+### Errors
 
-Another client is already using that subdomain. Choose a different subdomain or disconnect the other client.
+| Result | Meaning |
+| --- | --- |
+| HTTP 400 | Missing/invalid Host header or unreadable request body |
+| HTTP 404 | No connected client for the selected tunnel |
+| HTTP 500 | Forwarding/channel failure or a client-side request/response handling error |
+| HTTP 502 | Client could not connect to the local HTTP service |
+| HTTP 504 | No response arrived within the server's 30-second wait |
+| Registration failure | Subdomain already taken; a JSON `RegisterResponse` with `success: false`, followed by client exit. This is not an HTTP 409. |
 
-### Request timeout (504)
+An HTTP request already waiting when a client disconnects can remain pending until the timeout. If the connection drops, restart the client manually.
 
-Your local server took longer than 30 seconds to respond. Check if:
-- Your local server is running on the correct port
-- Your local server is responding to requests
-- Your application logic is completing in reasonable time
+## Logging
 
-### Connection drops
+Both binaries already log connection and request activity. Set `RUST_LOG` to adjust verbosity:
 
-Check network stability. The WebSocket connection needs to remain active for the tunnel to work.
+```bash
+RUST_LOG=tunnel_server=debug ./target/release/tunnel-server
+RUST_LOG=tunnel_client=debug ./target/release/tunnel-client 3000 local
+```
+
+The module filters use the binary names with underscores, not the Cargo package names `server` and `client`.
+
+## Deployment notes
+
+The owner maintains a Git clone on the VM, connects over SSH, and runs `git pull`. Services are managed with systemd. nginx handles public HTTPS and proxies to the loopback server.
+
+For the next deployment, use this outline after identifying the existing unit and its executable path:
+
+1. SSH to the VM and enter the existing checkout; inspect its working tree and revision before pulling.
+2. Pull the intended revision and build with `cargo build --locked --release --bin tunnel-server`.
+3. If the unit's `ExecStart` uses a separately installed binary, update that binary using the existing installation procedure.
+4. Restart the existing systemd unit; check its status and recent logs. `systemctl cat UNIT`, `systemctl status UNIT`, and `journalctl -u UNIT -n 100 --no-pager` are useful inspection commands; replace `UNIT` with the actual unit name.
+
+The SSH destination, checkout/install paths, unit name, exact nginx configuration, and revision of the running binary have not been verified from this repository. A checkout's `git rev-parse HEAD` alone does not identify an already-running binary. VM-specific operations can be established when deployment work is needed; local development does not depend on them.
