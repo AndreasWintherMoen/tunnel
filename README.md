@@ -25,7 +25,8 @@ Run `make` or `make help` for a grouped overview of build, verification, local d
 make build             # Debug build
 make release           # Optimized server and client
 make release-server    # Optimized server only
-make verify            # Workspace tests, then the local smoke test (same as CI)
+make verify            # Workspace tests, then the local smoke test (CI test job)
+make audit             # Dependency advisories (requires cargo-audit; see below)
 ```
 
 For local development, run `make server` in one terminal and your application in another (or `make demo-server` to serve the current directory on port 3000). Then connect and make a request from separate terminals:
@@ -85,7 +86,16 @@ cargo test --workspace --locked
 python3 scripts/smoke_test.py
 ```
 
-GitHub Actions runs the protocol tests and local smoke test automatically. See the [CI workflow](.github/workflows/ci.yml) for its configuration.
+GitHub Actions runs the protocol tests, local smoke test, and a separate dependency advisory check on pushes, pull requests, and manual runs. See the [CI workflow](.github/workflows/ci.yml) for its configuration.
+
+The advisory check uses `cargo-audit` 0.22.2 to check `Cargo.lock` against the current RustSec database. It fails on vulnerabilities and warnings, including unsound or unmaintained dependencies and yanked releases. To run the same check locally:
+
+```bash
+cargo install --locked cargo-audit --version 0.22.2
+make audit
+```
+
+The audit requires network access to refresh the advisory database and registry information. `make verify` runs the functional tests; run `make audit` separately for the dependency check.
 
 The smoke test requires Python 3.9+ with no third-party Python packages. It builds both binaries with `--locked`, starts the server on `127.0.0.1:2999`, starts a sample HTTP endpoint on a free loopback port, and connects a client using an explicit local WebSocket URL. It checks:
 

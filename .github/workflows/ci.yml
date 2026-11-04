@@ -41,3 +41,25 @@ jobs:
 
       - name: Run local end-to-end smoke test
         run: python3 scripts/smoke_test.py
+
+  audit:
+    name: Dependency advisory check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      CARGO_TERM_COLOR: always
+      RUSTUP_TOOLCHAIN: stable
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Prepare Rust toolchain
+        run: rustup toolchain install stable --profile minimal --no-self-update
+
+      - name: Install cargo-audit
+        run: cargo install --locked cargo-audit --version 0.22.2
+
+      - name: Check the lockfile against RustSec advisories
+        run: make audit

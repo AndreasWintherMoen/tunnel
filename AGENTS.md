@@ -16,13 +16,13 @@ Webhook → nginx on VM → tunnel-server → WebSocket → tunnel-client → lo
 - `client/src/main.rs`: clap arguments, WebSocket client, and Hyper forwarding to localhost.
 - `protocol/src/lib.rs`: serde message enums, base64 body encoding, 30-second response timeout, and protocol tests.
 - `scripts/smoke_test.py`: local end-to-end verification with the real client/server binaries and a sample HTTP endpoint.
-- `.github/workflows/ci.yml`: protocol and smoke tests on GitHub-hosted Ubuntu for pushes, pull requests, and manual runs; no VM access or deployment.
+- `.github/workflows/ci.yml`: protocol and smoke tests plus a separate dependency advisory check on GitHub-hosted Ubuntu for pushes, pull requests, and manual runs; no VM access or deployment.
 
 The server maps a subdomain to a request channel and pending UUID/oneshot response channels, protected by Tokio locks. Protocol messages are JSON with a snake_case `type` tag: `register`, `register_response`, `http_request`, and `http_response`. Byte bodies are base64 strings.
 
 ## Commands
 
-`make help` lists the build, verification, and local development shortcuts. `make verify` runs the workspace tests followed by the local smoke test, matching CI. `make client` defaults to loopback; override `PORT`, `SUBDOMAIN`, and `SERVER` explicitly as needed. The Makefile serializes recipes sharing Cargo's target directory.
+`make help` lists the build, verification, and local development shortcuts. `make verify` runs the workspace tests followed by the local smoke test, matching the CI test job. `make audit` runs `cargo audit --deny warnings` separately; install the CI version with `cargo install --locked cargo-audit --version 0.22.2`. `make client` defaults to loopback; override `PORT`, `SUBDOMAIN`, and `SERVER` explicitly as needed. The Makefile serializes recipes sharing Cargo's target directory.
 
 ```bash
 cargo build --locked --workspace

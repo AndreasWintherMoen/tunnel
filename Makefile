@@ -11,7 +11,7 @@ REQUEST_PATH ?= /
 PYTHON ?= python3
 export PORT SUBDOMAIN SERVER REQUEST_PATH
 
-.PHONY: help build release release-server release-client check test smoke verify \
+.PHONY: help build release release-server release-client check test smoke verify audit \
         fmt-check lint server client demo-server request fmt clean
 
 ##@ Overview
@@ -71,9 +71,12 @@ test: ## Run workspace unit tests and doc tests
 smoke: ## Run the local end-to-end test (requires free port 2999)
 	env -u MAKEFLAGS -u MFLAGS -u CARGO_MAKEFLAGS $(PYTHON) scripts/smoke_test.py
 
-verify: ## Run test, then smoke, matching CI
+verify: ## Run test, then smoke, matching the CI test job
 	@$(MAKE) --no-print-directory test
 	@$(MAKE) --no-print-directory smoke
+
+audit: ## Check dependencies against RustSec (requires cargo-audit)
+	cargo audit --deny warnings
 
 fmt-check: ## Check Rust formatting without changing files
 	cargo fmt --all -- --check
