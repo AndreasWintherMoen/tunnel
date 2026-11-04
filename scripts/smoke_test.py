@@ -2,6 +2,7 @@
 """Exercise the real tunnel binaries over loopback; no VM or Python packages needed."""
 
 from contextlib import ExitStack
+from datetime import datetime, timezone
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -13,6 +14,7 @@ import sys
 import tempfile
 import threading
 import time
+import tomllib
 import uuid
 
 
@@ -96,11 +98,22 @@ def website_request(path, method="GET", headers=None):
     return request("", path, method, headers={"Host": WEBSITE_HOST, **(headers or {})})
 
 
-def check_website():
+def check_website(expected_status=None):
     status, headers, body = website_request("/")
     require(status == 200 and b"<title>Tunnel</title>" in body, "Website home page failed")
     require(headers.get("content-type", "").startswith("text/html"), "Home page is not HTML")
     require(b'href="/ping"' in body, "Home page has no service check link")
+
+    status, headers, body = website_request("/status")
+    require(status == 200, "Service status failed")
+    require(headers.get("content-type", "").startswith("application/json"), "Status is not JSON")
+    require(headers.get("cache-control") == "no-store", "Service status must not be cached")
+    metadata = json.loads(body)
+    require(set(metadata) == {"version", "revision", "started_at"}, "Status exposed unexpected fields")
+    require(all(isinstance(value, str) and value for value in metadata.values()), "Invalid status fields")
+    require(metadata["started_at"].endswith("Z"), "Start time must be UTC")
+    if expected_status is not None:
+        require(metadata == expected_status, "Status changed without a server restart")
 
     for host in (WEBSITE_HOST, WEBSITE_HOST.upper(), f"{WEBSITE_HOST}:2999", f"{WEBSITE_HOST}.:2999"):
         status, headers, body = website_request("/ping?check=1", headers={"Host": host})
@@ -108,14 +121,19 @@ def check_website():
         require(headers.get("cache-control") == "no-store", "Service ping must not be cached")
         require(headers.get("content-type", "").startswith("text/plain"), "Ping is not plain text")
         require("x-smoke-path" not in headers, "Service ping reached a local app")
+        status, _, body = website_request("/status?check=1", headers={"Host": host})
+        require(status == 200 and json.loads(body) == metadata, f"Service status failed for {host}")
 
-    for path in ("/", "/ping"):
-        status, _, body = website_request(path, "HEAD")
+    for path in ("/", "/ping", "/status"):
+        status, headers, body = website_request(path, "HEAD")
         require(status == 200 and body == b"", f"Website HEAD {path} failed")
+        if path in ("/ping", "/status"):
+            require(headers.get("cache-control") == "no-store", f"HEAD {path} must not be cached")
         status, headers, _ = website_request(path, "POST")
         require(status == 405 and "GET" in headers.get("allow", ""), f"Website POST {path} should return 405")
 
     require(website_request("/missing")[0] == 404, "Unknown website path should return 404")
+    return metadata
 
 
 def wait_for(description, predicate, processes):
@@ -195,15 +213,28 @@ def main():
                 threading.Thread(target=upstream.serve_forever, daemon=True).start()
                 cleanup.callback(upstream.shutdown)
 
+                before_start = datetime.now(timezone.utc)
                 server = start("server", [binaries["tunnel-server"]])
                 wait_for("server startup", server_listening, {"server": server})
-                check_website()
+                initial_status = check_website()
+                require(before_start <= datetime.fromisoformat(initial_status["started_at"]) <= datetime.now(timezone.utc),
+                        "Start time does not match process startup")
+                version = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]["package"]["version"]
+                require(initial_status["version"] == version, "Status has the wrong package version")
+                try:
+                    revision = subprocess.check_output(
+                        ["git", "rev-parse", "--verify", "HEAD"], cwd=ROOT, stderr=subprocess.DEVNULL, text=True,
+                    ).strip()
+                except (FileNotFoundError, subprocess.CalledProcessError):
+                    revision = "unknown"
+                require(initial_status["revision"] == revision, "Status has a stale or incorrect build revision")
                 require(request(subdomain)[0] == 404, "Missing tunnel should return 404")
                 require(request(subdomain, "/")[0] == 404, "Missing root tunnel should return 404")
-                require(request(subdomain, "/ping")[0] == 404, "App /ping must not report service health")
-                for host in ("tunnel.winthermoen.no.example", "not-tunnel.winthermoen.no"):
-                    require(website_request("/ping", headers={"Host": host})[0] == 404,
-                            f"Unrelated hostname must not serve the website: {host}")
+                for path in ("/ping", "/status"):
+                    require(request(subdomain, path)[0] == 404, f"App {path} must not report service metadata")
+                    for host in ("tunnel.winthermoen.no.example", "not-tunnel.winthermoen.no"):
+                        require(website_request(path, headers={"Host": host})[0] == 404,
+                                f"Unrelated hostname must not serve the website: {host}")
 
                 # The website and the real tunnel protocol share the base-domain root.
                 handshake = {
@@ -251,6 +282,7 @@ def main():
 
                 for path in (
                     "/", "/ping", "/ping?check=1", "/?signature=a%2Bb&retry=1", "/hooks/user@example.com//event",
+                    "/status", "/status?check=1",
                     "/@127.0.0.1:1/private", "/hooks//event?next=http://127.0.0.1:1/@user",
                 ):
                     status, headers, body = request(subdomain, path)
@@ -309,12 +341,12 @@ def main():
                 )
                 require(request("tunnel", "/ping")[2] == b"local endpoint ready",
                         "Nested tunnel subdomain should still forward /ping")
-                check_website()
+                check_website(initial_status)
 
                 upstream.shutdown()
                 upstream.server_close()
                 require(request(subdomain)[0] == 502, "Unavailable local service should return 502")
-                check_website()
+                check_website(initial_status)
 
                 stop_process(client)
                 stop_process(named_tunnel)
@@ -323,8 +355,19 @@ def main():
                     lambda: request(subdomain)[0] == 404,
                     {"server": server},
                 )
-                check_website()
-                print("PASS: base-domain website/ping, host isolation, root/path forwarding, request-target rejection, binary bodies, WebSocket registration/rejection, conflict, 404, 502, and disconnect cleanup")
+                check_website(initial_status)
+
+                stop_process(server)
+                before_restart = datetime.now(timezone.utc)
+                server = start("server-restarted", [binaries["tunnel-server"]])
+                wait_for("server restart", server_listening, {"server": server})
+                restarted_status = check_website()
+                require(before_restart <= datetime.fromisoformat(restarted_status["started_at"]) <= datetime.now(timezone.utc),
+                        "Start time was not refreshed on restart")
+                require(restarted_status["started_at"] != initial_status["started_at"], "Restart kept the old start time")
+                for key in ("version", "revision"):
+                    require(restarted_status[key] == initial_status[key], f"Restart changed build metadata: {key}")
+                print("PASS: base-domain website/ping/status, build metadata, restart time, host isolation, root/path forwarding, request-target rejection, binary bodies, WebSocket registration/rejection, conflict, 404, 502, and disconnect cleanup")
             except BaseException:
                 for log in sorted(log_dir.glob("*.log")):
                     print(f"\n--- {log.name} ---\n{log.read_text(errors='replace')}", file=sys.stderr)

@@ -13,7 +13,7 @@ Webhook → nginx on VM → tunnel-server → WebSocket → tunnel-client → lo
 ```
 
 - `server/src/main.rs`: axum server, WebSocket registration, in-memory subdomain registry, HTTP forwarding, pending response channels, and heartbeat sender.
-- `server/src/website.rs`: base-domain website routes; `/` embeds `server/static/index.html`, and `/ping` checks the tunnel service independently of clients.
+- `server/src/website.rs`: base-domain website routes; `/` embeds `server/static/index.html`, `/ping` checks the tunnel service independently of clients, and `/status` exposes only version, build revision, and UTC process start time. `server/build.rs` embeds the Git revision.
 - `client/src/main.rs`: clap arguments, WebSocket client, and Hyper forwarding to localhost.
 - `protocol/src/lib.rs`: serde message enums, base64 body encoding, 30-second response timeout, and protocol tests.
 - `scripts/smoke_test.py`: local end-to-end verification with the real client/server binaries and a sample HTTP endpoint.
@@ -45,7 +45,7 @@ The smoke test uses Python 3.15 and needs free port 2999. CI explicitly selects 
 
 ## Behavior to account for when changing code
 
-- The server binds to `127.0.0.1:2999`. The WebSocket endpoint is `/`, selected by `Upgrade: websocket`; malformed handshakes are rejected. Ordinary HTTP on the base domain `tunnel.winthermoen.no` uses a separate website router (`/` and uncached `/ping`); other hosts use the first Host label to select a tunnel. App paths including `/ping` are forwarded unchanged. Website hostname matching ignores case and accepts an optional port or trailing DNS dot.
+- The server binds to `127.0.0.1:2999`. The WebSocket endpoint is `/`, selected by `Upgrade: websocket`; malformed handshakes are rejected. Ordinary HTTP on the base domain `tunnel.winthermoen.no` uses a separate website router (`/`, uncached `/ping`, and uncached `/status`); other hosts use the first Host label to select a tunnel. App paths including `/ping` and `/status` are forwarded unchanged. Website hostname matching ignores case and accepts an optional port or trailing DNS dot.
 - There is no authentication, subdomain validation, or persistent ownership. Duplicate claims are rejected in a JSON registration response, not with HTTP 409.
 - The server waits 30 seconds for a forwarded response. Disconnects during that wait can surface as a timeout; cleanup is not always immediate.
 - Heartbeat pings run every 25 seconds; there is no missed-pong timeout or client reconnection.

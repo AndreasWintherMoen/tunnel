@@ -41,6 +41,8 @@ struct ClientConnection {
 
 #[tokio::main]
 async fn main() {
+    let started_at = time::OffsetDateTime::now_utc();
+
     // Initialize tracing
     // Default to info level for release builds, debug for dev builds
     let default_filter = if cfg!(debug_assertions) {
@@ -57,7 +59,7 @@ async fn main() {
 
     let state = AppState {
         clients: Arc::new(RwLock::new(HashMap::new())),
-        website: website::router(),
+        website: website::router(started_at),
     };
 
     let app = Router::new()
