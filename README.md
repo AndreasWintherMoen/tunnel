@@ -25,9 +25,12 @@ Run `make` or `make help` for a grouped overview of build, verification, local d
 make build             # Debug build
 make release           # Optimized server and client
 make release-server    # Optimized server only
+make release-client    # Optimized client, installed as /usr/local/bin/tunnel
 make verify            # Workspace tests, then the local smoke test (CI test job)
 make audit             # Dependency advisories (requires cargo-audit; see below)
 ```
+
+`make release-client` builds the client, then uses `sudo install -m 755` to copy `target/release/tunnel-client` to `/usr/local/bin/tunnel`, replacing the installed command. It may prompt for your password. This target assumes Cargo's default target directory.
 
 For local development, run `make server` in one terminal and your application in another (or `make demo-server` to serve the current directory on port 3000). Then connect and make a request from separate terminals:
 

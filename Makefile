@@ -57,8 +57,9 @@ release: ## Build both optimized binaries
 release-server: ## Build only the optimized tunnel-server binary
 	cargo build --locked --release --bin tunnel-server
 
-release-client: ## Build only the optimized tunnel-client binary
+release-client: ## Build the optimized client and install it as /usr/local/bin/tunnel
 	cargo build --locked --release --bin tunnel-client
+	sudo install -m 755 target/release/tunnel-client /usr/local/bin/tunnel
 
 ##@ Verification
 check: ## Type-check all workspace targets without building binaries
