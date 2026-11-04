@@ -17,6 +17,32 @@ Webhook → nginx on VM → tunnel-server → WebSocket → tunnel-client → lo
 
 [AGENTS.md](AGENTS.md) gives coding agents a short orientation. [implementation-plan.md](implementation-plan.md) is the original design, retained as historical context; its commands and planned features are not the current specification or an agreed roadmap.
 
+## Make commands
+
+Run `make` or `make help` for a grouped overview of build, verification, local development, and maintenance commands, with configuration and examples. Help uses color in terminals, plain text when redirected, and respects `NO_COLOR=1`. The Makefile works with the GNU Make bundled with macOS and available on Linux.
+
+```bash
+make build             # Debug build
+make release           # Optimized server and client
+make release-server    # Optimized server only
+make verify            # Workspace tests, then the local smoke test (same as CI)
+```
+
+For local development, run `make server` in one terminal and your application in another (or `make demo-server` to serve the current directory on port 3000). Then connect and make a request from separate terminals:
+
+```bash
+make client
+make request
+```
+
+`make client` defaults to port 3000, subdomain `local`, and `ws://127.0.0.1:2999/`. Use `SUBDOMAIN=` for a random name, or explicitly select the deployed server:
+
+```bash
+make client PORT=4985 SUBDOMAIN=test SERVER=wss://tunnel.winthermoen.no/
+```
+
+`make request` always calls the local tunnel server on port 2999. `RUST_LOG` can be set as usual, for example `make server RUST_LOG=tunnel_server=debug`. Cargo recipes run sequentially even with `make -j`, since they share a build directory; Cargo still compiles dependencies in parallel. The direct commands below remain available without Make.
+
 ## Build
 
 Install Rust/Cargo, then run:

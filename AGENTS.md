@@ -22,6 +22,8 @@ The server maps a subdomain to a request channel and pending UUID/oneshot respon
 
 ## Commands
 
+`make help` lists the build, verification, and local development shortcuts. `make verify` runs the workspace tests followed by the local smoke test, matching CI. `make client` defaults to loopback; override `PORT`, `SUBDOMAIN`, and `SERVER` explicitly as needed. The Makefile serializes recipes sharing Cargo's target directory.
+
 ```bash
 cargo build --locked --workspace
 cargo build --locked --release --bin tunnel-server
