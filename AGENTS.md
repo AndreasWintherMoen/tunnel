@@ -29,7 +29,7 @@ cargo build --locked --workspace
 cargo build --locked --release --bin tunnel-server
 cargo build --locked --release --bin tunnel-client
 cargo test --workspace --locked
-python3 scripts/smoke_test.py
+python3.15 scripts/smoke_test.py
 ```
 
 Package names are `server`, `client`, and `protocol`; binary names are `tunnel-server` and `tunnel-client`. Keep `Cargo.lock` in version control and use `--locked` for ordinary builds/tests.
@@ -40,7 +40,7 @@ The client syntax is `tunnel-client <PORT> [SUBDOMAIN] [--server <SERVER>]`. The
 cargo run --locked --bin tunnel-client -- 3000 local --server ws://127.0.0.1:2999/
 ```
 
-The smoke test needs Python 3.9+ and free port 2999. It builds the binaries, uses only local HTTP/WebSocket connections, and cleans up its children. Do not run multiple smoke tests concurrently or point tests at the VM by default. Independent read-only checks can run concurrently; Cargo build/test commands sharing a target directory should run in sequence to avoid contention.
+The smoke test uses Python 3.15 and needs free port 2999. CI explicitly selects Python 3.15, and Make defaults to `python3.15` (override `PYTHON` for a different interpreter path). It builds the binaries, uses only local HTTP/WebSocket connections, and cleans up its children. Do not run multiple smoke tests concurrently or point tests at the VM by default. Independent read-only checks can run concurrently; Cargo build/test commands sharing a target directory should run in sequence to avoid contention.
 
 ## Behavior to account for when changing code
 

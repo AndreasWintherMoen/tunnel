@@ -83,10 +83,10 @@ Run the protocol tests and local smoke test:
 
 ```bash
 cargo test --workspace --locked
-python3 scripts/smoke_test.py
+python3.15 scripts/smoke_test.py
 ```
 
-GitHub Actions runs the protocol tests, local smoke test, and a separate dependency advisory check on pushes, pull requests, and manual runs. See the [CI workflow](.github/workflows/ci.yml) for its configuration.
+GitHub Actions runs the protocol tests, local smoke test, and a separate dependency advisory check on pushes, pull requests, and manual runs. CI explicitly selects Python 3.15 for the smoke test. See the [CI workflow](.github/workflows/ci.yml) for its configuration.
 
 The advisory check uses `cargo-audit` 0.22.2 to check `Cargo.lock` against the current RustSec database. It fails on vulnerabilities and warnings, including unsound or unmaintained dependencies and yanked releases. To run the same check locally:
 
@@ -97,7 +97,7 @@ make audit
 
 The audit requires network access to refresh the advisory database and registry information. `make verify` runs the functional tests; run `make audit` separately for the dependency check.
 
-The smoke test requires Python 3.9+ with no third-party Python packages. It builds both binaries with `--locked`, starts the server on `127.0.0.1:2999`, starts a sample HTTP endpoint on a free loopback port, and connects a client using an explicit local WebSocket URL. It checks:
+The smoke test uses Python 3.15 with no third-party Python packages. Make defaults to `python3.15`; set `PYTHON=/path/to/python3.15` if needed. It builds both binaries with `--locked`, starts the server on `127.0.0.1:2999`, starts a sample HTTP endpoint on a free loopback port, and connects a client using an explicit local WebSocket URL. It checks:
 
 - WebSocket registration and malformed handshake rejection.
 - GET and POST forwarding at `/` and other paths, including query strings; HEAD and OPTIONS at `/`.
@@ -116,7 +116,7 @@ cargo run --locked --bin tunnel-server
 ```
 
 ```bash
-python3 -m http.server 3000 --bind 127.0.0.1
+python3.15 -m http.server 3000 --bind 127.0.0.1
 ```
 
 ```bash

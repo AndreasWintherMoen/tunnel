@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/env python3.15
 """Exercise the real tunnel binaries over loopback; no VM or Python packages needed."""
 
 from contextlib import ExitStack

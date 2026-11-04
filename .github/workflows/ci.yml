@@ -27,20 +27,25 @@ jobs:
         with:
           persist-credentials: false
 
-      # The Ubuntu runner includes rustup, Python 3, and OpenSSL development tools.
+      - name: Set up Python 3.15
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.15'
+
+      # The Ubuntu runner includes rustup and OpenSSL development tools.
       - name: Prepare Rust toolchain
         run: |
           rustup toolchain install stable --profile minimal --no-self-update
           rustc --version
           cargo --version
-          python3 --version
+          python3.15 --version
           pkg-config --modversion openssl
 
       - name: Run protocol tests
         run: cargo test --workspace --locked
 
       - name: Run local end-to-end smoke test
-        run: python3 scripts/smoke_test.py
+        run: python3.15 scripts/smoke_test.py
 
   audit:
     name: Dependency advisory check

@@ -8,7 +8,7 @@ PORT ?= 3000
 SUBDOMAIN ?= local
 SERVER ?= ws://127.0.0.1:2999/
 REQUEST_PATH ?= /
-PYTHON ?= python3
+PYTHON ?= python3.15
 export PORT SUBDOMAIN SERVER REQUEST_PATH
 
 .PHONY: help build release release-server release-client check test smoke verify audit \
@@ -36,7 +36,7 @@ help: ## Show commands, configuration, and examples (the default target)
 			printf "  %-18s %-28s %s\n", "SERVER", ENVIRON["SERVER"], "Client WebSocket server URL"; \
 			printf "  %-18s %-28s %s\n", "REQUEST_PATH", ENVIRON["REQUEST_PATH"], "Path/query for the local request command"; \
 			printf "  %-18s %s\n", "RUST_LOG", "Optional log filter, e.g. tunnel_server=debug"; \
-			printf "  %-18s %s\n", "PYTHON", "Python 3.9+ executable (default: python3)"; \
+			printf "  %-18s %s\n", "PYTHON", "Python 3.15 executable (default: python3.15)"; \
 			printf "  %-18s %s\n", "NO_COLOR=1", "Disable help colors"; \
 			printf "\n%sExamples%s\n", bold, reset; \
 			printf "  make verify\n"; \
