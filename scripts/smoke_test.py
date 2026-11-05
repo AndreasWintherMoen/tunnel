@@ -24,6 +24,11 @@ ROOT = Path(__file__).resolve().parents[1]
 SERVER_ADDRESS = ("127.0.0.1", 2999)
 SERVER_URL = "ws://127.0.0.1:2999/"
 WEBSITE_HOST = "tunnel.winthermoen.no"
+WEBSITE_ASSETS = {
+    "/index.css": "text/css; charset=utf-8",
+    "/index.js": "text/javascript; charset=utf-8",
+    "/illustrations.svg": "image/svg+xml",
+}
 
 
 def require(condition, message):
@@ -102,9 +107,17 @@ def website_request(path, method="GET", headers=None):
 
 def check_website(expected_status=None):
     status, headers, body = website_request("/")
-    require(status == 200 and b"<title>Tunnel</title>" in body, "Website home page failed")
+    require(status == 200, "Website home page failed")
     require(headers.get("content-type", "").startswith("text/html"), "Home page is not HTML")
-    require(b'href="/ping"' in body, "Home page has no service check link")
+    require(body == (ROOT / "server/static/index.html").read_bytes(),
+            "Home page does not match the embedded static HTML")
+    for path, content_type in WEBSITE_ASSETS.items():
+        status, headers, body = website_request(path)
+        require(status == 200, f"Website asset {path} failed")
+        require(headers.get("content-type") == content_type, f"Wrong content type for {path}")
+        require(headers.get("cache-control") == "no-cache", f"Asset {path} must be revalidated")
+        require(body == (ROOT / "server/static" / path.lstrip("/")).read_bytes(),
+                f"Asset {path} does not match the embedded file")
 
     status, headers, body = website_request("/status")
     require(status == 200, "Service status failed")
@@ -126,7 +139,7 @@ def check_website(expected_status=None):
         status, _, body = website_request("/status?check=1", headers={"Host": host})
         require(status == 200 and json.loads(body) == metadata, f"Service status failed for {host}")
 
-    for path in ("/", "/ping", "/status"):
+    for path in ("/", "/ping", "/status", *WEBSITE_ASSETS):
         status, headers, body = website_request(path, "HEAD")
         require(status == 200 and body == b"", f"Website HEAD {path} failed")
         if path in ("/ping", "/status"):
@@ -272,8 +285,8 @@ def main():
                 require(initial_status["revision"] == revision, "Status has a stale or incorrect build revision")
                 require(request(subdomain)[0] == 404, "Missing tunnel should return 404")
                 require(request(subdomain, "/")[0] == 404, "Missing root tunnel should return 404")
-                for path in ("/ping", "/status"):
-                    require(request(subdomain, path)[0] == 404, f"App {path} must not report service metadata")
+                for path in ("/ping", "/status", *WEBSITE_ASSETS):
+                    require(request(subdomain, path)[0] == 404, f"Unregistered app {path} must not serve the website")
                     for host in ("tunnel.winthermoen.no.example", "not-tunnel.winthermoen.no"):
                         require(website_request(path, headers={"Host": host})[0] == 404,
                                 f"Unrelated hostname must not serve the website: {host}")
@@ -324,7 +337,7 @@ def main():
 
                 for path in (
                     "/", "/ping", "/ping?check=1", "/?signature=a%2Bb&retry=1", "/hooks/user@example.com//event",
-                    "/status", "/status?check=1",
+                    "/status", "/status?check=1", *WEBSITE_ASSETS,
                     "/@127.0.0.1:1/private", "/hooks//event?next=http://127.0.0.1:1/@user",
                 ):
                     status, headers, body = request(subdomain, path)

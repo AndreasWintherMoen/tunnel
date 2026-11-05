@@ -36,6 +36,9 @@ pub fn router(started_at: OffsetDateTime) -> Router {
 
     Router::new()
         .route("/", get(index))
+        .route("/index.css", get(styles))
+        .route("/index.js", get(script))
+        .route("/illustrations.svg", get(illustrations))
         .route("/ping", get(ping))
         .route("/status", get(server_status))
         .with_state(status)
@@ -43,6 +46,35 @@ pub fn router(started_at: OffsetDateTime) -> Router {
 
 async fn index() -> Html<&'static str> {
     Html(include_str!("../static/index.html"))
+}
+
+fn asset(content_type: &'static str, content: &'static str) -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE, content_type),
+            // Stable asset names must be revalidated after a server update.
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        content,
+    )
+}
+
+async fn styles() -> impl IntoResponse {
+    asset(
+        "text/css; charset=utf-8",
+        include_str!("../static/index.css"),
+    )
+}
+
+async fn script() -> impl IntoResponse {
+    asset(
+        "text/javascript; charset=utf-8",
+        include_str!("../static/index.js"),
+    )
+}
+
+async fn illustrations() -> impl IntoResponse {
+    asset("image/svg+xml", include_str!("../static/illustrations.svg"))
 }
 
 async fn ping() -> impl IntoResponse {

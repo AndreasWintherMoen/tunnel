@@ -13,7 +13,7 @@ Webhook → nginx on VM → tunnel-server → WebSocket → tunnel-client → lo
 ```
 
 - `server/src/main.rs`: axum server, WebSocket registration, in-memory subdomain registry, HTTP forwarding, pending response channels, and heartbeat sender.
-- `server/src/website.rs`: base-domain website routes; `/` embeds `server/static/index.html`, `/ping` checks the tunnel service independently of clients, and `/status` exposes only version, build revision, and UTC process start time. `server/build.rs` embeds the Git revision.
+- `server/src/website.rs`: base-domain website routes; `/` embeds `server/static/index.html`, with embedded `index.css`, `index.js`, and `illustrations.svg` assets alongside it. `/ping` checks the tunnel service independently of clients, and `/status` exposes only version, build revision, and UTC process start time. `server/build.rs` embeds the Git revision.
 - `client/src/main.rs`: clap arguments, WebSocket client, and eight concurrent Hyper forwarding workers with expiry/cancellation.
 - `protocol/src/lib.rs`: versioned serde message enums, base64 body encoding, shared 30-second forwarding deadline, and protocol tests.
 - `client/tests/request_lifecycle.rs` and `server/src/tests.rs`: request concurrency, expiry, cancellation, socket-write deadlines, and protocol compatibility regressions.
@@ -46,7 +46,7 @@ The smoke test uses Python 3.15 and needs free port 2999. CI explicitly selects 
 
 ## Behavior to account for when changing code
 
-- The server binds to `127.0.0.1:2999`. The WebSocket endpoint is `/`, selected by `Upgrade: websocket`; malformed handshakes are rejected. Ordinary HTTP on the base domain `tunnel.winthermoen.no` uses a separate website router (`/`, uncached `/ping`, and uncached `/status`); other hosts use the first Host label to select a tunnel. App paths including `/ping` and `/status` are forwarded unchanged. Website hostname matching ignores case and accepts an optional port or trailing DNS dot.
+- The server binds to `127.0.0.1:2999`. The WebSocket endpoint is `/`, selected by `Upgrade: websocket`; malformed handshakes are rejected. Ordinary HTTP on the base domain `tunnel.winthermoen.no` uses a separate website router (`/`, the three explicit static assets, uncached `/ping`, and uncached `/status`); other hosts use the first Host label to select a tunnel. App paths including `/ping`, `/status`, and the asset paths are forwarded unchanged. Website hostname matching ignores case and accepts an optional port or trailing DNS dot.
 - There is no authentication, subdomain validation, or persistent ownership. Duplicate claims are rejected in a JSON registration response, not with HTTP 409.
 - Each request has one 30-second forwarding deadline, starting after upload collection and before server queueing. `expires_at_unix_ms` carries UTC expiry to the client; clocks must be reasonably synchronized. Both processes use monotonic timers locally. Expired queued requests are discarded, timeout sends cancellation, and a socket write that exceeds its deadline closes the connection.
 - Heartbeat pings run every 25 seconds; there is no missed-pong timeout or client reconnection.

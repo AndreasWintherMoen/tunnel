@@ -1,63 +1,273 @@
 <!doctype html>
 <html lang="en">
   <head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="description" content="Tunnel forwards webhooks to your local development server.">
-    <title>Tunnel</title>
-    <style>
-      :root {
-        color-scheme: light dark;
-        font-family: system-ui, sans-serif;
-        background: #f5f4ef;
-        color: #202d28;
-      }
-      * { box-sizing: border-box; }
-      body {
-        min-height: 100svh;
-        margin: 0;
-        display: grid;
-        place-items: center;
-        padding: 2rem;
-      }
-      main { width: 100%; max-width: 34rem; }
-      .mark {
-        width: 3rem;
-        height: 3rem;
-        border: 3px solid #39745b;
-        border-bottom: 0;
-        border-radius: 50% 50% 0 0;
-        margin-bottom: 2rem;
-      }
-      h1 {
-        font-size: clamp(3rem, 10vw, 4.5rem);
-        font-weight: 650;
-        letter-spacing: -0.05em;
-        margin: 0 0 1rem;
-      }
-      p { font-size: 1.2rem; line-height: 1.6; margin: 0 0 2rem; }
-      a {
-        display: inline-block;
-        color: #285a44;
-        font-weight: 600;
-        text-underline-offset: 0.3em;
-        padding-block: 0.75rem;
-      }
-      a:hover { text-decoration-thickness: 2px; }
-      a:focus-visible { outline: 2px solid currentColor; outline-offset: 6px; }
-      @media (prefers-color-scheme: dark) {
-        :root { background: #17221d; color: #f5f4ef; }
-        .mark { border-color: #9ac6ad; }
-        a { color: #9ac6ad; }
-      }
-    </style>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta
+      name="description"
+      content="a personal http tunnel. i made this to save $10 a month on ngrok"
+    />
+    <meta name="theme-color" content="#f5f1e8" />
+    <title>tunnel — a public url for localhost.</title>
+    <link rel="icon" type="image/svg+xml" href="illustrations.svg" />
+    <!-- no framework. we spent the budget on eyes. -->
+    <link rel="stylesheet" href="index.css" />
+    <script src="index.js" defer></script>
   </head>
   <body>
     <main>
-      <div class="mark" aria-hidden="true"></div>
-      <h1>Tunnel</h1>
-      <p>Forward webhooks to your local development server.</p>
-      <a href="/ping">Check tunnel service <span aria-hidden="true">&rarr;</span></a>
+      <section class="hero" id="top" aria-labelledby="intro-title">
+        <div class="hero-content">
+          <div class="intro">
+            <div class="logo wordmark">
+              tunnel<span class="logo-visitor" aria-hidden="true">
+                <svg viewBox="110 94 80 62">
+                  <g class="visitor-head">
+                    <use href="illustrations.svg#resident-head" />
+                    <g class="visitor-blink">
+                      <ellipse
+                        cx="138"
+                        cy="126"
+                        rx="8"
+                        ry="10"
+                        fill="#f5f1e8"
+                      />
+                      <ellipse
+                        cx="162"
+                        cy="126"
+                        rx="8"
+                        ry="10"
+                        fill="#f5f1e8"
+                      />
+                      <g class="pupils">
+                        <ellipse
+                          cx="138"
+                          cy="126"
+                          rx="3.2"
+                          ry="4.6"
+                          fill="#302e29"
+                        />
+                        <ellipse
+                          cx="162"
+                          cy="126"
+                          rx="3.2"
+                          ry="4.6"
+                          fill="#302e29"
+                        />
+                      </g>
+                    </g>
+                  </g>
+                </svg>
+              </span>
+            </div>
+            <h1 id="intro-title" tabindex="-1">
+              <span class="line">a public url</span
+              ><span class="line">for localhost.</span>
+            </h1>
+            <p class="subtitle">i made this to save $10 a month on ngrok</p>
+          </div>
+          <div class="scene">
+            <!-- clicking him triggers a small, unnecessary animation. -->
+            <button
+              type="button"
+              class="entrance"
+              data-trip="home"
+              aria-label="knock on the tunnel and meet its shy resident"
+            >
+              <svg data-gaze viewBox="0 0 300 235" aria-hidden="true">
+                <use href="illustrations.svg#tunnel" />
+                <g class="eyes">
+                  <g class="blink">
+                    <ellipse cx="138" cy="126" rx="8" ry="10" fill="#f5f1e8" />
+                    <ellipse cx="162" cy="126" rx="8" ry="10" fill="#f5f1e8" />
+                    <g class="pupils">
+                      <ellipse
+                        cx="138"
+                        cy="126"
+                        rx="3.2"
+                        ry="4.6"
+                        fill="#302e29"
+                      />
+                      <ellipse
+                        cx="162"
+                        cy="126"
+                        rx="3.2"
+                        ry="4.6"
+                        fill="#302e29"
+                      />
+                    </g>
+                  </g>
+                </g>
+              </svg>
+            </button>
+            <p class="quote">
+              <span class="quote-line">there’s light at the end</span>
+              <span class="quote-line"
+                >of the <span class="wordmark">tunnel</span>.
+                <span class="probably">probably.</span></span
+              >
+            </p>
+            <span class="sr-only" role="status" aria-live="polite"></span>
+          </div>
+        </div>
+        <a class="section-link" href="#how-it-works"
+          >how does it work?
+          <svg viewBox="0 0 18 23" aria-hidden="true">
+            <use href="illustrations.svg#arrow-down" />
+          </svg>
+        </a>
+      </section>
+      <section
+        class="how-section"
+        id="how-it-works"
+        aria-labelledby="how-title"
+      >
+        <div class="how-inner">
+          <h2 class="sr-only" id="how-title" tabindex="-1">
+            how does it work?
+          </h2>
+          <div class="how-sketch">
+            <!-- these arrows have received more design review than the web tunnel protocol. -->
+            <svg class="sketch-arrows" aria-hidden="true">
+              <g class="arrow-one">
+                <path class="arrow-shadow"></path>
+                <path class="arrow-body"></path>
+              </g>
+              <g class="arrow-two">
+                <path class="arrow-shadow"></path>
+                <path class="arrow-body"></path>
+              </g>
+            </svg>
+            <ol class="setup-steps">
+              <li class="setup-step step-one">
+                <h3>
+                  <span class="step-number" aria-hidden="true"
+                    ><svg viewBox="0 0 44 44">
+                      <use href="illustrations.svg#step-circle-1" /></svg
+                    ><span>1</span></span
+                  >run your app
+                </h3>
+                <div class="sketch laptop-sketch">
+                  <svg viewBox="0 0 360 240" aria-hidden="true">
+                    <use href="illustrations.svg#laptop" />
+                  </svg>
+                  <!-- Outlined text keeps this illustration unselectable, with its URL available to screen readers. -->
+                  <div class="sketch-content">
+                    <svg
+                      class="sketch-label"
+                      viewBox="0 0 150.717 21.600"
+                      role="img"
+                      aria-label="http://localhost:3000"
+                    >
+                      <use href="illustrations.svg#localhost-url" />
+                    </svg>
+                  </div>
+                </div>
+              </li>
+
+              <li class="setup-step step-two">
+                <h3>
+                  <span class="step-number" aria-hidden="true"
+                    ><svg viewBox="0 0 44 44">
+                      <use href="illustrations.svg#step-circle-2" /></svg
+                    ><span>2</span></span
+                  >open a tunnel
+                </h3>
+                <div class="sketch terminal-sketch">
+                  <svg viewBox="0 0 360 170" aria-hidden="true">
+                    <use
+                      href="illustrations.svg#terminal"
+                      class="terminal-art"
+                    />
+                  </svg>
+                  <div class="sketch-content">
+                    <span class="prompt" aria-hidden="true">$</span
+                    ><code>tunnel 3000 my-fancy-app</code>
+                  </div>
+                </div>
+              </li>
+
+              <li class="setup-step step-three">
+                <h3>
+                  <span class="step-number" aria-hidden="true"
+                    ><svg viewBox="0 0 44 44">
+                      <use href="illustrations.svg#step-circle-3" /></svg
+                    ><span>3</span></span
+                  >visit your public url
+                </h3>
+                <div class="sketch browser-sketch">
+                  <svg viewBox="0 0 360 170" aria-hidden="true">
+                    <use href="illustrations.svg#browser" class="browser-art" />
+                  </svg>
+                  <!-- This URL is illustration text, not a navigation link. -->
+                  <div class="sketch-content public-url">
+                    <svg
+                      class="sketch-label"
+                      viewBox="0 0 299.284 21.600"
+                      role="img"
+                      aria-label="https://my-fancy-app.tunnel.winthermoen.no"
+                    >
+                      <use href="illustrations.svg#public-url" />
+                    </svg>
+                  </div>
+                </div>
+              </li>
+            </ol>
+          </div>
+        </div>
+        <a class="section-link" href="#download"
+          >how do i download this?
+          <svg viewBox="0 0 18 23" aria-hidden="true">
+            <use href="illustrations.svg#arrow-down" />
+          </svg>
+        </a>
+      </section>
+      <section
+        class="download-section"
+        id="download"
+        aria-labelledby="download-title"
+      >
+        <div class="download-layout">
+          <figure class="download-illustration">
+            <svg
+              class="download-art"
+              data-gaze
+              viewBox="0 0 300 260"
+              role="img"
+              aria-labelledby="download-art-title"
+            >
+              <title id="download-art-title">
+                a little tunnel doorman holding a crooked private sign
+              </title>
+              <use href="illustrations.svg#private-tunnel" />
+              <g class="download-blink">
+                <ellipse cx="138" cy="126" rx="8" ry="10" fill="#f5f1e8" />
+                <ellipse cx="162" cy="126" rx="8" ry="10" fill="#f5f1e8" />
+                <g class="pupils">
+                  <ellipse cx="138" cy="126" rx="3.2" ry="4.6" fill="#302e29" />
+                  <ellipse cx="162" cy="126" rx="3.2" ry="4.6" fill="#302e29" />
+                </g>
+              </g>
+
+              <use href="illustrations.svg#private-sign" />
+            </svg>
+          </figure>
+          <div class="download-copy">
+            <h2 class="download-title" id="download-title" tabindex="-1">
+              <span class="headline-line">you can’t</span>
+              <span class="headline-line">download this.</span>
+            </h2>
+            <p>it's my personal project.</p>
+            <p>... but if we know each other, try asking me</p>
+          </div>
+        </div>
+        <a class="section-link section-link--top" href="#top"
+          >scroll to top
+          <svg viewBox="0 0 18 23" aria-hidden="true">
+            <use href="illustrations.svg#arrow-up" />
+          </svg>
+        </a>
+      </section>
     </main>
   </body>
 </html>

@@ -84,14 +84,16 @@ The printed public tunnel URL currently always uses `tunnel.winthermoen.no`, eve
 
 The base domain serves its own website, independently of any connected tunnel clients:
 
-- `https://tunnel.winthermoen.no/` serves a simple HTML home page.
+- `https://tunnel.winthermoen.no/` serves the home page. Its CSS, JavaScript, and SVG artwork are served at `/index.css`, `/index.js`, and `/illustrations.svg` with revalidation enabled so reloads pick up server updates.
 - `https://tunnel.winthermoen.no/ping` returns HTTP 200 with plain-text `pong` and `Cache-Control: no-store`. This checks that the tunnel service is reachable; it does not check any local app or client connection.
 - `https://tunnel.winthermoen.no/status` returns HTTP 200 with JSON containing only `version`, `revision`, and `started_at`, also with `Cache-Control: no-store`. Version is the Cargo package version; revision is the full Git HEAD commit embedded at build time (`unknown` when Git metadata is unavailable). `started_at` is the UTC process start time in RFC 3339 format, fixed until the server restarts.
-- All three routes support GET and HEAD. Other methods return HTTP 405; unknown website paths return HTTP 404.
+- These routes and the website assets support GET and HEAD. Other methods return HTTP 405; unknown website paths return HTTP 404.
 
 App subdomains still forward every path to their local app, including `/`, `/ping`, and `/status`. WebSocket upgrades at `/` still connect tunnel clients on the base domain. Website hostname matching is case-insensitive and accepts an optional port or trailing DNS dot.
 
-The website routes are in `server/src/website.rs`. The home page is `server/static/index.html`, embedded in the binary at build time; rebuild and restart the server after changing it. Add future website paths to the website router.
+The website routes are in `server/src/website.rs`. All four files in `server/static/` are embedded in the binary at build time; rebuild and restart the server after changing them. The HTML contains the page structure, `index.css` the styles, `index.js` the interactions, and `illustrations.svg` reusable static artwork. Animated eye groups and generated arrow paths stay in the HTML so JavaScript can control them. Add future website paths to the website router.
+
+To preview just the website, run `python3.15 -m http.server 8000 --bind 127.0.0.1 --directory server/static` and open `http://127.0.0.1:8000/`. Use HTTP for previewing, since browsers restrict external SVG references on `file://` pages.
 
 `server/build.rs` captures the revision during compilation and tracks Git HEAD and refs so incremental builds refresh it after commits or checkouts. It also supports linked worktrees and detached HEADs. The revision identifies the checkout's HEAD; uncommitted edits are not represented. The running server does not invoke Git.
 
