@@ -12,7 +12,7 @@ Webhook → nginx on VM → tunnel-server → WebSocket → tunnel-client → lo
 | --- | --- |
 | `server/` | axum server; binary named `tunnel-server` |
 | `client/` | clap CLI and Hyper HTTP forwarding; binary named `tunnel-client` |
-| `protocol/` | Shared JSON messages, base64 body encoding, and 30-second response timeout |
+| `protocol/` | Shared JSON messages, base64 body encoding, request expiry and cancellation |
 | `scripts/smoke_test.py` | Local end-to-end test using the real binaries |
 
 [AGENTS.md](AGENTS.md) gives coding agents a short orientation. [implementation-plan.md](implementation-plan.md) is the original design, retained as historical context; its commands and planned features are not the current specification or an agreed roadmap.
@@ -115,6 +115,8 @@ GitHub Actions runs the workspace tests, local smoke test, and a separate depend
 
 The workspace tests include a real-client regression test with a mock WebSocket server and two loopback destinations. It verifies that unsupported targets open no HTTP connections and that valid paths containing `@` or `//` retain their path/query and reach only the configured port, even when the tunnel server's validation is bypassed.
 
+Request lifecycle tests also exercise eight concurrent local requests, immediate overload rejection, responsive pings, expiry before dispatch, header/body deadlines, cancellation, capacity recovery, and worker cleanup on disconnect. Server tests check the shared 30-second deadline, cancellation messages, and expired or stalled socket writes. Both peers reject older protocol versions during registration.
+
 The advisory check uses `cargo-audit` 0.22.2 to check `Cargo.lock` against the current RustSec database. It fails on vulnerabilities and warnings, including unsound or unmaintained dependencies and yanked releases. To run the same check locally:
 
 ```bash
@@ -133,10 +135,11 @@ The smoke test uses Python 3.15 with no third-party Python packages. Make defaul
 - POST method, path/query, request header, and binary body forwarding.
 - Response status, header, and binary body forwarding.
 - Missing tunnel (404), duplicate registration rejection, unavailable local service (502), and tunnel removal after the client exits.
+- Concurrent forwarding while local requests stall before headers and during body delivery; both return 504 at the production 30-second deadline, and the tunnel remains usable afterward. These cases run together and add approximately 30 seconds to the smoke test.
 
 All test HTTP/WebSocket traffic stays on loopback; no VM, DNS setup, or nginx is needed. Cargo may download locked dependencies on the first build. The script refuses to run if port 2999 is occupied, bounds startup/request waits, prints child-process logs on failure, and cleans up its processes and temporary files. Run only one smoke test at a time because the server's port is fixed.
 
-These checks do not cover nginx/TLS, the 30-second timeout, long-lived heartbeats, concurrent load, or every HTTP edge case.
+These checks do not cover nginx/TLS, long-lived connection health, sustained load, or every HTTP edge case.
 
 For manual testing, run these in separate terminals:
 
@@ -164,9 +167,10 @@ Run the sample HTTP server from the repository root for this example. Port 2999 
 
 - The server binds to `127.0.0.1:2999`; this is currently hardcoded. The base domain serves the website; other hosts select a tunnel using the first label of the HTTP Host header.
 - Ordinary HTTP requests on app subdomains are forwarded at every path, including `/`, `/ping`, and `/status`. At `/`, requests with `Upgrade: websocket` instead establish the tunnel client's WebSocket connection, including on the base domain; malformed handshakes are rejected.
-- Registration and pending responses live in memory. Requests are matched to responses by UUID; the server waits up to 30 seconds after queueing a request.
+- Registration and pending responses live in memory. Requests are matched to responses by UUID and share one 30-second forwarding deadline, starting after request-body collection and before queueing. Server queueing, socket transmission, local connection, response headers and response-body collection all consume that budget; receiving a request does not start a fresh 30 seconds.
 - The server sends WebSocket pings every 25 seconds and the client responds. There is no missed-pong deadline or automatic client reconnection.
-- The client handles one forwarded request at a time. It replaces the original Host header and supports GET, POST, PUT, DELETE, PATCH, HEAD, and OPTIONS; other method names currently fall back to GET.
+- The client handles up to eight forwarded requests concurrently, with no client waiting queue. Additional requests receive 503 immediately. Responses can finish out of order. Pings and cancellation continue to be processed while local HTTP requests are running.
+- The client replaces the original Host header and supports GET, POST, PUT, DELETE, PATCH, HEAD, and OPTIONS; other method names currently fall back to GET.
 - Forwarding accepts only origin-form request targets: a path beginning with `/` and an optional query. Authority-form targets (including CONNECT), absolute URLs, and `*` are rejected with HTTP 400. The client independently validates protocol targets and constructs the destination with a fixed `http` scheme and `localhost:PORT` authority; `@` and `//` in paths cannot select another destination.
 - Request/response bodies are buffered in full. Header maps store one string per name, so repeated headers are not preserved. Streaming and downstream WebSocket proxying are not implemented.
 - There is no authentication or persistent subdomain ownership. Knowing or guessing an available subdomain is enough to claim it.
@@ -179,10 +183,15 @@ Run the sample HTTP server from the repository root for this example. Port 2999 
 | HTTP 404 | No connected client for the selected tunnel |
 | HTTP 500 | Forwarding/channel failure or a client-side request/response handling error |
 | HTTP 502 | Client could not connect to the local HTTP service |
-| HTTP 504 | No response arrived within the server's 30-second wait |
+| HTTP 503 | All eight client request workers are occupied; the request was not forwarded locally |
+| HTTP 504 | The shared forwarding deadline expired |
 | Registration failure | Subdomain already taken; a JSON `RegisterResponse` with `success: false`, followed by client exit. This is not an HTTP 409. |
 
-An HTTP request already waiting when a client disconnects can remain pending until the timeout. If the connection drops, restart the client manually.
+Wire expiries use UTC Unix milliseconds, so the VM and client clocks must be reasonably synchronized (for example, with their normal automatic time synchronization). Each process uses a monotonic timer for the remaining budget. The client never grants more than 30 seconds, even if a peer supplies a later expiry. The server drops requests that expire in its queue and sends `cancel_request` when its deadline expires; the client rejects already-expired requests and stops its local forwarding operation on expiry or cancellation. Closing the tunnel cancels its workers and releases pending server waiters. If a request's socket write stalls past its deadline, the server closes that tunnel connection to avoid later flushing stale request data. If the connection drops, restart the client manually.
+
+Cancellation cannot undo a request already delivered to the local application, which may continue processing after the HTTP caller receives 504. Webhooks with side effects should still use their usual idempotency handling. Upload collection is outside the forwarding deadline, and request/response byte limits remain unimplemented.
+
+The current wire protocol is version 2. Update both server and client together: registration rejects older peers, which cannot enforce shared expiry and cancellation. Requests carry a required `expires_at_unix_ms` field; cancellation carries the matching request UUID.
 
 ## Logging
 

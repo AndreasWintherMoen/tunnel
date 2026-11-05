@@ -8,19 +8,20 @@ use axum::{
     routing::any,
     Router,
 };
-use futures_util::{SinkExt, StreamExt};
-use protocol::{ClientMessage, ServerMessage, REQUEST_TIMEOUT_SECS};
-use std::{
-    collections::HashMap,
-    net::SocketAddr,
-    sync::Arc,
-    time::Duration,
+use futures_util::{Sink, SinkExt, StreamExt};
+use protocol::{
+    unix_time_millis, ClientMessage, ServerMessage, PROTOCOL_VERSION, REQUEST_TIMEOUT_SECS,
 };
+use std::{collections::HashMap, net::SocketAddr, sync::Arc, time::Duration};
 use tokio::sync::{mpsc, oneshot, RwLock};
+use tokio::time::{timeout_at, Instant};
 use tower::ServiceExt;
 use tracing::{debug, error, info, warn};
 
 mod website;
+
+#[cfg(test)]
+mod tests;
 
 /// Application state shared across handlers
 #[derive(Clone)]
@@ -34,9 +35,51 @@ struct AppState {
 /// Represents a connected client
 struct ClientConnection {
     /// Channel to send messages to the client's WebSocket handler
-    tx: mpsc::UnboundedSender<ServerMessage>,
+    tx: mpsc::UnboundedSender<SocketMessage>,
     /// Map of request_id -> response channel for pending requests
     pending_requests: Arc<RwLock<HashMap<String, oneshot::Sender<ClientMessage>>>>,
+}
+
+/// Keep the monotonic deadline attached until the socket actually sends the request.
+#[derive(Debug)]
+enum SocketMessage {
+    Protocol {
+        message: ServerMessage,
+        deadline: Option<Instant>,
+    },
+    Control(Message),
+}
+
+async fn write_messages<S: Sink<Message> + Unpin>(
+    mut socket: S,
+    mut messages: mpsc::UnboundedReceiver<SocketMessage>,
+) {
+    while let Some(outgoing) = messages.recv().await {
+        let (message, deadline) = match outgoing {
+            SocketMessage::Protocol { message, deadline } => {
+                if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                    continue;
+                }
+                (
+                    Message::Text(serde_json::to_string(&message).unwrap()),
+                    deadline,
+                )
+            }
+            SocketMessage::Control(message) => (message, None),
+        };
+        if let Some(deadline) = deadline {
+            if Instant::now() >= deadline {
+                continue;
+            }
+            // If a write expires mid-frame, close the connection rather than
+            // reusing a sink that may still contain part of that stale frame.
+            if !matches!(timeout_at(deadline, socket.send(message)).await, Ok(Ok(()))) {
+                break;
+            }
+        } else if socket.send(message).await.is_err() {
+            break;
+        }
+    }
 }
 
 #[tokio::main]
@@ -112,18 +155,40 @@ async fn handle_socket(socket: WebSocket, state: AppState, addr: SocketAddr) {
     let (mut ws_tx, mut ws_rx) = socket.split();
 
     // Wait for registration message
-    let (subdomain, pending_requests, ws_msg_tx) = match ws_rx.next().await {
+    let (subdomain, pending_requests, ws_msg_tx, mut writer, heartbeat) = match ws_rx.next().await {
         Some(Ok(Message::Text(text))) => match serde_json::from_str::<ClientMessage>(&text) {
-            Ok(ClientMessage::Register { subdomain }) => {
+            Ok(ClientMessage::Register {
+                subdomain,
+                protocol_version,
+            }) => {
+                if protocol_version != PROTOCOL_VERSION {
+                    let response = ServerMessage::RegisterResponse {
+                        success: false,
+                        error: Some(
+                            "Incompatible tunnel protocol; update both server and client"
+                                .to_string(),
+                        ),
+                        protocol_version: PROTOCOL_VERSION,
+                    };
+                    let _ = ws_tx
+                        .send(Message::Text(serde_json::to_string(&response).unwrap()))
+                        .await;
+                    return;
+                }
                 info!("Client {} requesting subdomain: {}", addr, subdomain);
 
                 // Check if subdomain is already taken
                 let mut clients = state.clients.write().await;
                 if clients.contains_key(&subdomain) {
-                    info!("❌ Client {} failed to connect: subdomain '{}' already taken", addr, subdomain);
+                    drop(clients);
+                    info!(
+                        "❌ Client {} failed to connect: subdomain '{}' already taken",
+                        addr, subdomain
+                    );
                     let response = ServerMessage::RegisterResponse {
                         success: false,
                         error: Some("Subdomain already taken".to_string()),
+                        protocol_version: PROTOCOL_VERSION,
                     };
                     let _ = ws_tx
                         .send(Message::Text(serde_json::to_string(&response).unwrap()))
@@ -132,12 +197,12 @@ async fn handle_socket(socket: WebSocket, state: AppState, addr: SocketAddr) {
                 }
 
                 // Register the client
-                let (tx, mut rx) = mpsc::unbounded_channel();
+                let (tx, rx) = mpsc::unbounded_channel();
                 let pending_requests = Arc::new(RwLock::new(HashMap::new()));
                 clients.insert(
                     subdomain.clone(),
                     ClientConnection {
-                        tx,
+                        tx: tx.clone(),
                         pending_requests: pending_requests.clone(),
                     },
                 );
@@ -147,48 +212,41 @@ async fn handle_socket(socket: WebSocket, state: AppState, addr: SocketAddr) {
                 let response = ServerMessage::RegisterResponse {
                     success: true,
                     error: None,
+                    protocol_version: PROTOCOL_VERSION,
                 };
                 if ws_tx
                     .send(Message::Text(serde_json::to_string(&response).unwrap()))
                     .await
                     .is_err()
                 {
-                    info!("❌ Client {} failed to connect: failed to send registration response", addr);
+                    info!(
+                        "❌ Client {} failed to connect: failed to send registration response",
+                        addr
+                    );
+                    state.clients.write().await.remove(&subdomain);
                     return;
                 }
 
-                info!("✅ Client {} successfully connected with subdomain: {}", addr, subdomain);
+                info!(
+                    "✅ Client {} successfully connected with subdomain: {}",
+                    addr, subdomain
+                );
 
-                // Create a channel for WebSocket messages (both data and pongs)
-                let (ws_msg_tx, mut ws_msg_rx) = mpsc::unbounded_channel::<Message>();
-
-                // Spawn task to forward messages from channels to WebSocket
-                tokio::spawn(async move {
-                    while let Some(msg) = ws_msg_rx.recv().await {
-                        if ws_tx.send(msg).await.is_err() {
-                            break;
-                        }
-                    }
-                });
-
-                // Forward data messages from the client channel
-                let ws_msg_tx_data = ws_msg_tx.clone();
-                tokio::spawn(async move {
-                    while let Some(msg) = rx.recv().await {
-                        let json = serde_json::to_string(&msg).unwrap();
-                        if ws_msg_tx_data.send(Message::Text(json)).is_err() {
-                            break;
-                        }
-                    }
-                });
+                // One queue preserves request/cancellation order and retains
+                // deadline metadata through serialization and socket writes.
+                let ws_msg_tx = tx;
+                let writer = tokio::spawn(write_messages(ws_tx, rx));
 
                 // Spawn heartbeat task - send ping every 25 seconds to check if client is alive
                 let ws_msg_tx_heartbeat = ws_msg_tx.clone();
-                tokio::spawn(async move {
+                let heartbeat = tokio::spawn(async move {
                     let mut interval = tokio::time::interval(Duration::from_secs(25));
                     loop {
                         interval.tick().await;
-                        if ws_msg_tx_heartbeat.send(Message::Ping(vec![])).is_err() {
+                        if ws_msg_tx_heartbeat
+                            .send(SocketMessage::Control(Message::Ping(vec![])))
+                            .is_err()
+                        {
                             // Channel closed, connection is dead
                             break;
                         }
@@ -196,35 +254,50 @@ async fn handle_socket(socket: WebSocket, state: AppState, addr: SocketAddr) {
                 });
 
                 // Store ws_msg_tx for sending pongs in response to client pings (if any)
-                (subdomain, pending_requests, ws_msg_tx)
+                (subdomain, pending_requests, ws_msg_tx, writer, heartbeat)
             }
             Ok(_) => {
                 info!("❌ Client {} failed to connect: expected Register message, got unexpected message type", addr);
                 return;
             }
             Err(e) => {
-                info!("❌ Client {} failed to connect: failed to parse registration message: {}", addr, e);
+                info!(
+                    "❌ Client {} failed to connect: failed to parse registration message: {}",
+                    addr, e
+                );
                 return;
             }
         },
         Some(Ok(Message::Binary(_))) => {
-            info!("❌ Client {} failed to connect: received binary message instead of registration", addr);
+            info!(
+                "❌ Client {} failed to connect: received binary message instead of registration",
+                addr
+            );
             return;
         }
         Some(Ok(Message::Ping(_))) => {
             // Ping messages are handled automatically by the WebSocket implementation
             // We shouldn't receive them during registration, but if we do, treat as error
-            info!("❌ Client {} failed to connect: received ping message during registration", addr);
+            info!(
+                "❌ Client {} failed to connect: received ping message during registration",
+                addr
+            );
             return;
         }
         Some(Ok(Message::Pong(_))) => {
             // Pong messages are handled automatically by the WebSocket implementation
             // We shouldn't receive them during registration, but if we do, treat as error
-            info!("❌ Client {} failed to connect: received pong message during registration", addr);
+            info!(
+                "❌ Client {} failed to connect: received pong message during registration",
+                addr
+            );
             return;
         }
         Some(Ok(Message::Close(_))) => {
-            info!("❌ Client {} failed to connect: connection closed before registration message", addr);
+            info!(
+                "❌ Client {} failed to connect: connection closed before registration message",
+                addr
+            );
             return;
         }
         Some(Err(e)) => {
@@ -232,13 +305,27 @@ async fn handle_socket(socket: WebSocket, state: AppState, addr: SocketAddr) {
             return;
         }
         None => {
-            info!("❌ Client {} failed to connect: connection closed before registration message", addr);
+            info!(
+                "❌ Client {} failed to connect: connection closed before registration message",
+                addr
+            );
             return;
         }
     };
 
     // Handle incoming messages from client
-    while let Some(result) = ws_rx.next().await {
+    let mut writer_finished = false;
+    loop {
+        let result = tokio::select! {
+            _ = &mut writer => {
+                writer_finished = true;
+                break;
+            }
+            result = ws_rx.next() => {
+                let Some(result) = result else { break };
+                result
+            }
+        };
         match result {
             Ok(Message::Text(text)) => {
                 match serde_json::from_str::<ClientMessage>(&text) {
@@ -246,9 +333,8 @@ async fn handle_socket(socket: WebSocket, state: AppState, addr: SocketAddr) {
                         // Find pending request and send response
                         let mut pending = pending_requests.write().await;
                         if let Some(response_tx) = pending.remove(&request_id) {
-                            let _ = response_tx.send(
-                                serde_json::from_str::<ClientMessage>(&text).unwrap()
-                            );
+                            let _ = response_tx
+                                .send(serde_json::from_str::<ClientMessage>(&text).unwrap());
                         } else {
                             warn!("Received response for unknown request: {}", request_id);
                         }
@@ -263,7 +349,10 @@ async fn handle_socket(socket: WebSocket, state: AppState, addr: SocketAddr) {
             }
             Ok(Message::Ping(data)) => {
                 // Client sent a ping - respond with pong (unusual, but handle it)
-                if ws_msg_tx.send(Message::Pong(data)).is_err() {
+                if ws_msg_tx
+                    .send(SocketMessage::Control(Message::Pong(data)))
+                    .is_err()
+                {
                     break;
                 }
             }
@@ -284,8 +373,18 @@ async fn handle_socket(socket: WebSocket, state: AppState, addr: SocketAddr) {
     }
 
     // Clean up on disconnect
-    info!("Client {} disconnected, cleaning up subdomain: {}", addr, subdomain);
+    info!(
+        "Client {} disconnected, cleaning up subdomain: {}",
+        addr, subdomain
+    );
     state.clients.write().await.remove(&subdomain);
+    pending_requests.write().await.clear();
+    heartbeat.abort();
+    writer.abort();
+    let _ = heartbeat.await;
+    if !writer_finished {
+        let _ = writer.await;
+    }
 }
 
 /// Serve the base-domain website or forward requests to tunnel clients.
@@ -335,7 +434,10 @@ async fn http_handler(State(state): State<AppState>, request: Request) -> Respon
         Some(client) => (client.tx.clone(), client.pending_requests.clone()),
         None => {
             warn!("No client connected for subdomain: {}", subdomain);
-            return (StatusCode::NOT_FOUND, "No tunnel connected for this subdomain")
+            return (
+                StatusCode::NOT_FOUND,
+                "No tunnel connected for this subdomain",
+            )
                 .into_response();
         }
     };
@@ -365,6 +467,11 @@ async fn http_handler(State(state): State<AppState>, request: Request) -> Respon
     // Create channel to receive response
     let (response_tx, response_rx) = oneshot::channel();
 
+    // Capture the budget before any queue/lock wait. Upload collection above is
+    // outside the forwarding budget, as it was before deadline propagation.
+    let expires_at_unix_ms = unix_time_millis() + REQUEST_TIMEOUT_SECS * 1000;
+    let deadline = Instant::now() + Duration::from_secs(REQUEST_TIMEOUT_SECS);
+
     // Store pending request
     pending_requests
         .write()
@@ -374,27 +481,35 @@ async fn http_handler(State(state): State<AppState>, request: Request) -> Respon
     // Send request to client
     let request = ServerMessage::HttpRequest {
         request_id: request_id.clone(),
+        expires_at_unix_ms,
         method: parts.method.to_string(),
         uri: parts.uri.to_string(),
         headers: headers_map,
         body: body_bytes,
     };
 
-    if client_tx.send(request).is_err() {
+    if client_tx
+        .send(SocketMessage::Protocol {
+            message: request,
+            deadline: Some(deadline),
+        })
+        .is_err()
+    {
         error!("Failed to send request to client");
         // Clean up pending request
         pending_requests.write().await.remove(&request_id);
         return (StatusCode::INTERNAL_SERVER_ERROR, "Client disconnected").into_response();
     }
 
-    // Wait for response with timeout
-    let response = match tokio::time::timeout(
-        Duration::from_secs(REQUEST_TIMEOUT_SECS),
-        response_rx,
-    )
-    .await
-    {
-        Ok(Ok(ClientMessage::HttpResponse {
+    // Give expiry priority if a response/disconnect becomes ready at the same
+    // time (for example, when the socket writer reaches this same deadline).
+    let result = tokio::select! {
+        biased;
+        _ = tokio::time::sleep_until(deadline) => None,
+        response = response_rx => Some(response),
+    };
+    let response = match result {
+        Some(Ok(ClientMessage::HttpResponse {
             status,
             headers,
             body,
@@ -407,18 +522,26 @@ async fn http_handler(State(state): State<AppState>, request: Request) -> Respon
             }
             response_builder.body(axum::body::Body::from(body)).unwrap()
         }
-        Ok(Ok(_)) => {
+        Some(Ok(_)) => {
             error!("Unexpected response type from client");
-            (StatusCode::INTERNAL_SERVER_ERROR, "Invalid response from client").into_response()
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Invalid response from client",
+            )
+                .into_response()
         }
-        Ok(Err(_)) => {
+        Some(Err(_)) => {
             error!("Client disconnected while processing request");
             (StatusCode::INTERNAL_SERVER_ERROR, "Client disconnected").into_response()
         }
-        Err(_) => {
+        None => {
             warn!("Request timeout for request: {}", request_id);
             // Clean up pending request
             pending_requests.write().await.remove(&request_id);
+            let _ = client_tx.send(SocketMessage::Protocol {
+                message: ServerMessage::CancelRequest { request_id },
+                deadline: None,
+            });
             (StatusCode::GATEWAY_TIMEOUT, "Request timeout").into_response()
         }
     };

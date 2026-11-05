@@ -2,11 +2,13 @@
 """Exercise the real tunnel binaries over loopback; no VM or Python packages needed."""
 
 from contextlib import ExitStack
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
+import queue
 from pathlib import Path
 import socket
 import subprocess
@@ -75,8 +77,8 @@ def stop_process(process):
             process.wait(timeout=5)
 
 
-def request(subdomain, path="/ready", method="GET", body=None, headers=None):
-    connection = HTTPConnection(*SERVER_ADDRESS, timeout=2)
+def request(subdomain, path="/ready", method="GET", body=None, headers=None, timeout_seconds=2):
+    connection = HTTPConnection(*SERVER_ADDRESS, timeout=timeout_seconds)
     try:
         connection.request(
             method,
@@ -157,6 +159,23 @@ def server_listening():
 
 class EchoHandler(BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path in ("/f4/stall-headers", "/f4/stall-body"):
+            self.server.f4_entered.put(self.path)
+            try:
+                if self.path.endswith("body"):
+                    self.send_response(200)
+                    self.send_header("Content-Length", "100")
+                    self.end_headers()
+                    self.wfile.write(b"x")
+                    self.wfile.flush()
+                self.server.f4_release.wait(timeout=40)
+                if self.path.endswith("body"):
+                    self.wfile.write(b"x" * 99)
+                else:
+                    self.reply(200, b"released")
+            except (BrokenPipeError, ConnectionResetError):
+                pass  # Deadline cancellation can close the local connection.
+            return
         self.reply(200, b"local endpoint ready")
 
     def do_POST(self):
@@ -185,6 +204,26 @@ class EchoHandler(BaseHTTPRequestHandler):
         pass
 
 
+def check_forwarding_deadline(subdomain, upstream):
+    # Both real binaries enforce the production 30-second budget. Run the two
+    # stalls together, using a threaded local app so it cannot serialize them.
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        started = time.monotonic()
+        futures = [workers.submit(request, subdomain, path, timeout_seconds=35)
+                   for path in ("/f4/stall-headers", "/f4/stall-body")]
+        try:
+            entered = {upstream.f4_entered.get(timeout=3) for _ in range(2)}
+            require(entered == {"/f4/stall-headers", "/f4/stall-body"}, "Requests were serialized")
+            require(request(subdomain)[0] == 200, "Stalled requests blocked ordinary forwarding")
+            for future in futures:
+                require(future.result(timeout=35)[0] == 504, "Stalled request did not expire with 504")
+            require(28 <= time.monotonic() - started < 35, "Forwarding did not use the 30-second budget")
+        finally:
+            upstream.f4_release.set()
+    require(request(subdomain, "/after-expiry", "POST", b"still alive")[0] == 201,
+            "Tunnel did not recover after request expiry")
+
+
 def main():
     check_port()
     binaries = build_binaries()
@@ -209,9 +248,12 @@ def main():
 
             try:
                 upstream = ThreadingHTTPServer(("127.0.0.1", 0), EchoHandler)
+                upstream.f4_entered = queue.Queue()
+                upstream.f4_release = threading.Event()
                 cleanup.callback(upstream.server_close)
                 threading.Thread(target=upstream.serve_forever, daemon=True).start()
                 cleanup.callback(upstream.shutdown)
+                cleanup.callback(upstream.f4_release.set)
 
                 before_start = datetime.now(timezone.utc)
                 server = start("server", [binaries["tunnel-server"]])
@@ -343,6 +385,8 @@ def main():
                         "Nested tunnel subdomain should still forward /ping")
                 check_website(initial_status)
 
+                check_forwarding_deadline(subdomain, upstream)
+
                 upstream.shutdown()
                 upstream.server_close()
                 require(request(subdomain)[0] == 502, "Unavailable local service should return 502")
@@ -367,7 +411,7 @@ def main():
                 require(restarted_status["started_at"] != initial_status["started_at"], "Restart kept the old start time")
                 for key in ("version", "revision"):
                     require(restarted_status[key] == initial_status[key], f"Restart changed build metadata: {key}")
-                print("PASS: base-domain website/ping/status, build metadata, restart time, host isolation, root/path forwarding, request-target rejection, binary bodies, WebSocket registration/rejection, conflict, 404, 502, and disconnect cleanup")
+                print("PASS: base-domain website/ping/status, build metadata, restart time, host isolation, root/path forwarding, request-target rejection, binary bodies, WebSocket registration/rejection, conflict, 404, 502, concurrent forwarding, 30-second header/body deadlines, recovery, and disconnect cleanup")
             except BaseException:
                 for log in sorted(log_dir.glob("*.log")):
                     print(f"\n--- {log.name} ---\n{log.read_text(errors='replace')}", file=sys.stderr)

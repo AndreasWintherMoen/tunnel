@@ -1,5 +1,5 @@
 use futures_util::{SinkExt, StreamExt};
-use protocol::{ClientMessage, ServerMessage};
+use protocol::{unix_time_millis, ClientMessage, ServerMessage, PROTOCOL_VERSION};
 use std::{collections::HashMap, io::ErrorKind, net::TcpListener as StdListener, process::Stdio};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -19,6 +19,7 @@ async fn receive(ws: &mut WebSocketStream<TcpStream>) -> ClientMessage {
 async fn send_request(ws: &mut WebSocketStream<TcpStream>, method: &str, target: &str) {
     let message = ServerMessage::HttpRequest {
         request_id: target.to_string(),
+        expires_at_unix_ms: unix_time_millis() + 30_000,
         method: method.to_string(),
         uri: target.to_string(),
         headers: HashMap::from([("Host".to_string(), "untrusted.invalid:1234".to_string())]),
@@ -82,6 +83,7 @@ async fn protocol_targets_cannot_change_the_local_destination() {
             serde_json::to_string(&ServerMessage::RegisterResponse {
                 success: true,
                 error: None,
+                protocol_version: PROTOCOL_VERSION,
             })
             .unwrap(),
         ))

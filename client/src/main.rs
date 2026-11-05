@@ -1,14 +1,18 @@
 use clap::Parser;
 use futures_util::{SinkExt, StreamExt};
-use rand::Rng;
 use http_body_util::Full;
 use hyper::body::Bytes;
 use hyper::Request;
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::TokioExecutor;
-use protocol::{ClientMessage, ServerMessage};
+use protocol::{
+    remaining_request_time, ClientMessage, ServerMessage, MAX_IN_FLIGHT_REQUESTS, PROTOCOL_VERSION,
+};
+use rand::Rng;
 use std::collections::HashMap;
 use tokio::sync::mpsc;
+use tokio::task::{AbortHandle, JoinSet};
+use tokio::time::{timeout_at, Instant};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 use tracing::{error, info, warn};
 
@@ -81,6 +85,7 @@ async fn main() {
     // Send registration message (before setting up channel, use ws_tx directly)
     let register_msg = ClientMessage::Register {
         subdomain: subdomain.clone(),
+        protocol_version: PROTOCOL_VERSION,
     };
     let register_json = serde_json::to_string(&register_msg).unwrap();
 
@@ -93,7 +98,15 @@ async fn main() {
     match ws_rx.next().await {
         Some(Ok(Message::Text(text))) => {
             match serde_json::from_str::<ServerMessage>(&text) {
-                Ok(ServerMessage::RegisterResponse { success, error }) => {
+                Ok(ServerMessage::RegisterResponse {
+                    success,
+                    error,
+                    protocol_version,
+                }) => {
+                    if protocol_version != PROTOCOL_VERSION {
+                        error!("Incompatible tunnel protocol; update both server and client");
+                        std::process::exit(1);
+                    }
                     if success {
                         info!("Successfully registered subdomain: {}", subdomain);
                         let tunnel_url = format!("https://{}.tunnel.winthermoen.no", subdomain);
@@ -105,7 +118,10 @@ async fn main() {
                             link(&local_url, &local_url)
                         );
                     } else {
-                        error!("Failed to register subdomain: {}", error.unwrap_or_default());
+                        error!(
+                            "Failed to register subdomain: {}",
+                            error.unwrap_or_default()
+                        );
                         std::process::exit(1);
                     }
                 }
@@ -132,7 +148,7 @@ async fn main() {
     let (ws_msg_tx, mut ws_msg_rx) = mpsc::unbounded_channel::<Message>();
 
     // Spawn task to forward messages from channel to WebSocket
-    tokio::spawn(async move {
+    let mut writer = tokio::spawn(async move {
         while let Some(msg) = ws_msg_rx.recv().await {
             if ws_tx.send(msg).await.is_err() {
                 break;
@@ -140,16 +156,48 @@ async fn main() {
         }
     });
 
-    // Use channel for sending data messages
-    let ws_msg_tx_data = ws_msg_tx;
-
-    // Handle incoming requests
-    while let Some(result) = ws_rx.next().await {
+    // Workers belong to this connection. Never wait for capacity in the receive
+    // loop: doing so would block cancellation and heartbeat handling again.
+    let mut workers = JoinSet::new();
+    let mut active: HashMap<String, AbortHandle> = HashMap::new();
+    let mut writer_finished = false;
+    loop {
+        let result = tokio::select! {
+            biased;
+            _ = &mut writer => {
+                writer_finished = true;
+                error!("WebSocket writer stopped");
+                break;
+            }
+            completed = workers.join_next(), if !workers.is_empty() => {
+                match completed.unwrap() {
+                    Ok((request_id, response)) => {
+                        active.remove(&request_id);
+                        if send_response(&ws_msg_tx, response).is_err() {
+                            break;
+                        }
+                    }
+                    Err(error) => {
+                        active.retain(|_, handle| handle.id() != error.id());
+                        if !error.is_cancelled() {
+                            error!("Request worker failed: {}", error);
+                            break;
+                        }
+                    }
+                }
+                continue;
+            }
+            result = ws_rx.next() => {
+                let Some(result) = result else { break };
+                result
+            }
+        };
         match result {
             Ok(Message::Text(text)) => {
                 match serde_json::from_str::<ServerMessage>(&text) {
                     Ok(ServerMessage::HttpRequest {
                         request_id,
+                        expires_at_unix_ms,
                         method,
                         uri,
                         headers,
@@ -157,23 +205,60 @@ async fn main() {
                     }) => {
                         info!("Received request: {} {}", method, uri);
 
-                        // Forward request to localhost
-                        let response = forward_request(
-                            &http_client,
-                            &request_id,
-                            args.port,
-                            &method,
-                            &uri,
+                        if active.contains_key(&request_id) {
+                            error!("Duplicate active request ID: {}", request_id);
+                            break;
+                        }
+                        let received_at = Instant::now();
+                        let remaining = remaining_request_time(expires_at_unix_ms);
+                        let rejection = if remaining.is_zero() {
+                            Some(error_response(&request_id, 504, "Request timeout"))
+                        } else if workers.len() >= MAX_IN_FLIGHT_REQUESTS {
+                            Some(error_response(&request_id, 503, "Tunnel is busy"))
+                        } else {
+                            None
+                        };
+                        if let Some(response) = rejection {
+                            if send_response(&ws_msg_tx, response).is_err() {
+                                break;
+                            }
+                            continue;
+                        }
+
+                        let deadline = received_at + remaining;
+                        let client = http_client.clone();
+                        let worker_id = request_id.clone();
+                        let port = args.port;
+                        let request = LocalRequest {
+                            request_id: request_id.clone(),
+                            method,
+                            uri,
                             headers,
                             body,
-                        )
-                        .await;
-
-                        // Send response back to server
-                        let response_json = serde_json::to_string(&response).unwrap();
-                        if ws_msg_tx_data.send(Message::Text(response_json)).is_err() {
-                            error!("Failed to send response: channel closed");
-                            break;
+                        };
+                        let handle = workers.spawn(async move {
+                            // A spawned task may first be polled after its expiry.
+                            let response = if Instant::now() >= deadline {
+                                error_response(&worker_id, 504, "Request timeout")
+                            } else {
+                                let result = timeout_at(
+                                    deadline,
+                                    forward_request(&client, port, request, deadline),
+                                )
+                                .await;
+                                match result {
+                                    Ok(response) if Instant::now() < deadline => response,
+                                    _ => error_response(&worker_id, 504, "Request timeout"),
+                                }
+                            };
+                            (worker_id, response)
+                        });
+                        active.insert(request_id, handle);
+                    }
+                    Ok(ServerMessage::CancelRequest { request_id }) => {
+                        if let Some(handle) = active.get(&request_id) {
+                            // Keep the slot occupied until the aborted task is reaped.
+                            handle.abort();
                         }
                     }
                     Ok(_) => {
@@ -186,7 +271,7 @@ async fn main() {
             }
             Ok(Message::Ping(data)) => {
                 // Server sent a ping (heartbeat) - respond with pong to confirm we're alive
-                if ws_msg_tx_data.send(Message::Pong(data)).is_err() {
+                if ws_msg_tx.send(Message::Pong(data)).is_err() {
                     error!("Failed to send pong: channel closed");
                     break;
                 }
@@ -207,7 +292,26 @@ async fn main() {
         }
     }
 
+    workers.shutdown().await;
+    writer.abort();
+    if !writer_finished {
+        let _ = writer.await;
+    }
     info!("Tunnel closed");
+}
+
+fn error_response(request_id: &str, status: u16, message: &str) -> ClientMessage {
+    ClientMessage::HttpResponse {
+        request_id: request_id.to_string(),
+        status,
+        headers: HashMap::new(),
+        body: message.as_bytes().to_vec(),
+    }
+}
+
+fn send_response(tx: &mpsc::UnboundedSender<Message>, response: ClientMessage) -> Result<(), ()> {
+    tx.send(Message::Text(serde_json::to_string(&response).unwrap()))
+        .map_err(|_| ())
 }
 
 /// Keep untrusted request targets confined to the path/query of the configured destination.
@@ -227,18 +331,30 @@ fn local_request_uri(port: u16, target: &str) -> Option<hyper::Uri> {
         .ok()
 }
 
+struct LocalRequest {
+    request_id: String,
+    method: String,
+    uri: String,
+    headers: HashMap<String, String>,
+    body: Vec<u8>,
+}
+
 /// Forward an HTTP request to localhost
 async fn forward_request(
     client: &Client<hyper_util::client::legacy::connect::HttpConnector, Full<Bytes>>,
-    request_id: &str,
     port: u16,
-    method: &str,
-    uri: &str,
-    headers: HashMap<String, String>,
-    body: Vec<u8>,
+    request: LocalRequest,
+    deadline: Instant,
 ) -> ClientMessage {
+    let LocalRequest {
+        request_id,
+        method,
+        uri,
+        headers,
+        body,
+    } = request;
     // Validate here even when the tunnel server has already checked the target.
-    let Some(local_uri) = local_request_uri(port, uri) else {
+    let Some(local_uri) = local_request_uri(port, &uri) else {
         warn!("Rejected invalid or unsupported request target");
         return ClientMessage::HttpResponse {
             request_id: request_id.to_string(),
@@ -248,7 +364,7 @@ async fn forward_request(
         };
     };
 
-    let method = match method {
+    let method = match method.as_str() {
         "GET" => hyper::Method::GET,
         "POST" => hyper::Method::POST,
         "PUT" => hyper::Method::PUT,
@@ -280,6 +396,12 @@ async fn forward_request(
             };
         }
     };
+
+    // Building headers is synchronous; check again immediately before dispatch
+    // in case that work consumed the remainder of the request's budget.
+    if Instant::now() >= deadline {
+        return error_response(&request_id, 504, "Request timeout");
+    }
 
     // Send request
     match client.request(request).await {
@@ -318,8 +440,7 @@ async fn forward_request(
                 request_id: request_id.to_string(),
                 status: 502,
                 headers: HashMap::new(),
-                body: format!("Failed to connect to localhost:{}", port)
-                    .into_bytes(),
+                body: format!("Failed to connect to localhost:{}", port).into_bytes(),
             }
         }
     }

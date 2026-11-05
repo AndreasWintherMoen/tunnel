@@ -14,12 +14,13 @@ Webhook → nginx on VM → tunnel-server → WebSocket → tunnel-client → lo
 
 - `server/src/main.rs`: axum server, WebSocket registration, in-memory subdomain registry, HTTP forwarding, pending response channels, and heartbeat sender.
 - `server/src/website.rs`: base-domain website routes; `/` embeds `server/static/index.html`, `/ping` checks the tunnel service independently of clients, and `/status` exposes only version, build revision, and UTC process start time. `server/build.rs` embeds the Git revision.
-- `client/src/main.rs`: clap arguments, WebSocket client, and Hyper forwarding to localhost.
-- `protocol/src/lib.rs`: serde message enums, base64 body encoding, 30-second response timeout, and protocol tests.
+- `client/src/main.rs`: clap arguments, WebSocket client, and eight concurrent Hyper forwarding workers with expiry/cancellation.
+- `protocol/src/lib.rs`: versioned serde message enums, base64 body encoding, shared 30-second forwarding deadline, and protocol tests.
+- `client/tests/request_lifecycle.rs` and `server/src/tests.rs`: request concurrency, expiry, cancellation, socket-write deadlines, and protocol compatibility regressions.
 - `scripts/smoke_test.py`: local end-to-end verification with the real client/server binaries and a sample HTTP endpoint.
 - `.github/workflows/ci.yml`: protocol and smoke tests plus a separate dependency advisory check on GitHub-hosted Ubuntu for pushes, pull requests, and manual runs; no VM access or deployment.
 
-The server maps a subdomain to a request channel and pending UUID/oneshot response channels, protected by Tokio locks. Protocol messages are JSON with a snake_case `type` tag: `register`, `register_response`, `http_request`, and `http_response`. Byte bodies are base64 strings.
+The server maps a subdomain to a socket-message channel and pending UUID/oneshot response channels, protected by Tokio locks. Protocol messages are JSON with a snake_case `type` tag: `register`, `register_response`, `http_request`, `http_response`, and `cancel_request`. Byte bodies are base64 strings. Protocol version 2 is checked during registration on both peers; update both binaries together.
 
 ## Commands
 
@@ -47,9 +48,9 @@ The smoke test uses Python 3.15 and needs free port 2999. CI explicitly selects 
 
 - The server binds to `127.0.0.1:2999`. The WebSocket endpoint is `/`, selected by `Upgrade: websocket`; malformed handshakes are rejected. Ordinary HTTP on the base domain `tunnel.winthermoen.no` uses a separate website router (`/`, uncached `/ping`, and uncached `/status`); other hosts use the first Host label to select a tunnel. App paths including `/ping` and `/status` are forwarded unchanged. Website hostname matching ignores case and accepts an optional port or trailing DNS dot.
 - There is no authentication, subdomain validation, or persistent ownership. Duplicate claims are rejected in a JSON registration response, not with HTTP 409.
-- The server waits 30 seconds for a forwarded response. Disconnects during that wait can surface as a timeout; cleanup is not always immediate.
+- Each request has one 30-second forwarding deadline, starting after upload collection and before server queueing. `expires_at_unix_ms` carries UTC expiry to the client; clocks must be reasonably synchronized. Both processes use monotonic timers locally. Expired queued requests are discarded, timeout sends cancellation, and a socket write that exceeds its deadline closes the connection.
 - Heartbeat pings run every 25 seconds; there is no missed-pong timeout or client reconnection.
-- The client processes requests serially. Bodies are fully buffered and repeated headers collapse into a single map entry. See the README for supported methods and other forwarding limitations.
+- The client runs up to eight requests concurrently and rejects excess work with 503 without queueing locally. The receive loop stays responsive to pings and cancellation. A single remaining deadline covers connection, headers and body collection; expiration returns 504. Workers are cancelled on disconnect, but delivered application side effects cannot be undone. Bodies remain fully buffered and repeated headers collapse into a single map entry.
 - Only origin-form path/query targets are forwarded; authority-form, absolute-form, and `*` targets return HTTP 400. The client must validate protocol targets independently and construct the fixed localhost destination structurally. `client/tests/request_targets.rs` tests this boundary with the real client and a mock WebSocket server.
 - Logging is already implemented. `RUST_LOG=tunnel_server=debug` and `RUST_LOG=tunnel_client=debug` use the correct module names.
 
