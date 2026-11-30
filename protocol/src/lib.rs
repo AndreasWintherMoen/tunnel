@@ -12,7 +12,7 @@ pub const MAX_IN_FLIGHT_REQUESTS: usize = 8;
 pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(25);
 pub const HEARTBEAT_TIMEOUT: Duration = HEARTBEAT_INTERVAL.saturating_mul(3);
 
-/// Git commit shared by the client version command and the relay status endpoint.
+/// Git commit reported by the relay status endpoint.
 pub const BUILD_REVISION: &str = env!("TUNNEL_BUILD_REVISION");
 
 /// Version 2 requires request expiry and supports cancellation.

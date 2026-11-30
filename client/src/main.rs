@@ -37,13 +37,13 @@ fn random_subdomain() -> String {
 #[command(
     name = "tunnel",
     display_name = "tunnel",
-    version = format!("{} (commit {}, protocol {})", env!("CARGO_PKG_VERSION"), protocol::BUILD_REVISION, PROTOCOL_VERSION),
+    version,
     disable_version_flag = true,
     arg(clap::Arg::new("version")
         .short('v')
         .long("version")
         .action(clap::ArgAction::Version)
-        .help("Print the version, Git commit, and wire protocol version"))
+        .help("Print the version"))
 )]
 #[command(about = "HTTP tunnel client - forwards requests to localhost", long_about = None)]
 struct Args {
