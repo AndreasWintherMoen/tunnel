@@ -13,7 +13,7 @@ Webhook → nginx on VM → tunnel-server → WebSocket → tunnel-client → lo
 ```
 
 - `server/src/main.rs`: axum server, WebSocket registration, in-memory subdomain registry, HTTP forwarding, pending response channels, and heartbeat sender.
-- `server/src/website.rs`: base-domain website routes; `/` embeds `server/static/index.html`, with embedded `index.css`, `index.js`, and `illustrations.svg` assets alongside it. `/ping` checks the tunnel service independently of clients, and `/status` exposes only version, build revision, and UTC process start time. `server/build.rs` embeds the Git revision.
+- `server/src/website.rs`: base-domain website routes; `/` embeds `server/static/index.html`, with embedded `index.css`, `index.js`, and `illustrations.svg` assets alongside it. `/ping` checks the tunnel service independently of clients, and `/status` exposes only version, build revision, and UTC process start time. `protocol/build.rs` embeds the Git revision shared with the client version command.
 - `client/src/main.rs`: clap arguments, WebSocket client, and eight concurrent Hyper forwarding workers with expiry/cancellation.
 - `protocol/src/lib.rs`: versioned serde message enums, base64 body encoding, shared 30-second forwarding deadline, and protocol tests.
 - `client/tests/request_lifecycle.rs` and `server/src/tests.rs`: request concurrency, expiry, cancellation, socket-write deadlines, and protocol compatibility regressions.

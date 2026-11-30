@@ -75,6 +75,7 @@ tunnel-client <PORT> [SUBDOMAIN] [--server <SERVER>]
 
 - `PORT` is required and positional.
 - `SUBDOMAIN` is optional and positional; omitting it generates an eight-character lowercase alphanumeric name.
+- `tunnel --version` and `tunnel -v` print the installed package version, build commit, and wire protocol version. They work offline and require no port.
 - `--server` / `-s` defaults to `tunnel.winthermoen.no`. A value without a WebSocket scheme gets `wss://` prepended. For plain local connections, explicitly use `ws://127.0.0.1:2999/`.
 - The WebSocket endpoint is `/`, not `/tunnel`.
 

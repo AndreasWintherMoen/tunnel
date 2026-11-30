@@ -30,7 +30,7 @@ pub fn matches_host(host: &str) -> bool {
 pub fn router(started_at: OffsetDateTime) -> Router {
     let status = ServerStatus {
         version: env!("CARGO_PKG_VERSION"),
-        revision: env!("TUNNEL_BUILD_REVISION"),
+        revision: protocol::BUILD_REVISION,
         started_at: started_at.format(&Rfc3339).expect("valid UTC start time"),
     };
 

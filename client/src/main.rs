@@ -34,7 +34,17 @@ fn random_subdomain() -> String {
 }
 
 #[derive(Parser, Debug)]
-#[command(name = "tunnel")]
+#[command(
+    name = "tunnel",
+    display_name = "tunnel",
+    version = format!("{} (commit {}, protocol {})", env!("CARGO_PKG_VERSION"), protocol::BUILD_REVISION, PROTOCOL_VERSION),
+    disable_version_flag = true,
+    arg(clap::Arg::new("version")
+        .short('v')
+        .long("version")
+        .action(clap::ArgAction::Version)
+        .help("Print the version, Git commit, and wire protocol version"))
+)]
 #[command(about = "HTTP tunnel client - forwards requests to localhost", long_about = None)]
 struct Args {
     /// Local port to forward requests to
