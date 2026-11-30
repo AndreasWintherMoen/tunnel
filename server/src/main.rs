@@ -10,7 +10,8 @@ use axum::{
 };
 use futures_util::{Sink, SinkExt, StreamExt};
 use protocol::{
-    unix_time_millis, ClientMessage, ServerMessage, PROTOCOL_VERSION, REQUEST_TIMEOUT_SECS,
+    unix_time_millis, ClientMessage, ServerMessage, HEARTBEAT_INTERVAL, HEARTBEAT_TIMEOUT,
+    PROTOCOL_VERSION, REQUEST_TIMEOUT_SECS,
 };
 use std::{collections::HashMap, net::SocketAddr, sync::Arc, time::Duration};
 use tokio::sync::{mpsc, oneshot, RwLock};
@@ -155,7 +156,7 @@ async fn handle_socket(socket: WebSocket, state: AppState, addr: SocketAddr) {
     let (mut ws_tx, mut ws_rx) = socket.split();
 
     // Wait for registration message
-    let (subdomain, pending_requests, ws_msg_tx, mut writer, heartbeat) = match ws_rx.next().await {
+    let (subdomain, pending_requests, ws_msg_tx, mut writer) = match ws_rx.next().await {
         Some(Ok(Message::Text(text))) => match serde_json::from_str::<ClientMessage>(&text) {
             Ok(ClientMessage::Register {
                 subdomain,
@@ -237,24 +238,7 @@ async fn handle_socket(socket: WebSocket, state: AppState, addr: SocketAddr) {
                 let ws_msg_tx = tx;
                 let writer = tokio::spawn(write_messages(ws_tx, rx));
 
-                // Spawn heartbeat task - send ping every 25 seconds to check if client is alive
-                let ws_msg_tx_heartbeat = ws_msg_tx.clone();
-                let heartbeat = tokio::spawn(async move {
-                    let mut interval = tokio::time::interval(Duration::from_secs(25));
-                    loop {
-                        interval.tick().await;
-                        if ws_msg_tx_heartbeat
-                            .send(SocketMessage::Control(Message::Ping(vec![])))
-                            .is_err()
-                        {
-                            // Channel closed, connection is dead
-                            break;
-                        }
-                    }
-                });
-
-                // Store ws_msg_tx for sending pongs in response to client pings (if any)
-                (subdomain, pending_requests, ws_msg_tx, writer, heartbeat)
+                (subdomain, pending_requests, ws_msg_tx, writer)
             }
             Ok(_) => {
                 info!("❌ Client {} failed to connect: expected Register message, got unexpected message type", addr);
@@ -315,8 +299,23 @@ async fn handle_socket(socket: WebSocket, state: AppState, addr: SocketAddr) {
 
     // Handle incoming messages from client
     let mut writer_finished = false;
+    let mut pings = tokio::time::interval(HEARTBEAT_INTERVAL);
+    pings.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let pong_deadline = tokio::time::sleep(HEARTBEAT_TIMEOUT);
+    tokio::pin!(pong_deadline);
     loop {
         let result = tokio::select! {
+            biased;
+            _ = &mut pong_deadline => {
+                warn!("Heartbeat timeout for {subdomain}: no pong for {} seconds", HEARTBEAT_TIMEOUT.as_secs());
+                break;
+            }
+            _ = pings.tick() => {
+                if ws_msg_tx.send(SocketMessage::Control(Message::Ping(vec![]))).is_err() {
+                    break;
+                }
+                continue;
+            }
             _ = &mut writer => {
                 writer_finished = true;
                 break;
@@ -357,8 +356,9 @@ async fn handle_socket(socket: WebSocket, state: AppState, addr: SocketAddr) {
                 }
             }
             Ok(Message::Pong(_)) => {
-                // Pong response from client to our ping - connection is alive
-                // This confirms the client is still connected
+                pong_deadline
+                    .as_mut()
+                    .reset(Instant::now() + HEARTBEAT_TIMEOUT);
             }
             Ok(Message::Close(_)) => {
                 info!("Client {} closed connection", addr);
@@ -379,9 +379,7 @@ async fn handle_socket(socket: WebSocket, state: AppState, addr: SocketAddr) {
     );
     state.clients.write().await.remove(&subdomain);
     pending_requests.write().await.clear();
-    heartbeat.abort();
     writer.abort();
-    let _ = heartbeat.await;
     if !writer_finished {
         let _ = writer.await;
     }

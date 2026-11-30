@@ -7,6 +7,11 @@ use std::{
 /// One forwarding budget, beginning before the server queues the request.
 pub const REQUEST_TIMEOUT_SECS: u64 = 30;
 pub const MAX_IN_FLIGHT_REQUESTS: usize = 8;
+
+/// Both peers allow three heartbeat intervals before giving up on a silent connection.
+pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(25);
+pub const HEARTBEAT_TIMEOUT: Duration = HEARTBEAT_INTERVAL.saturating_mul(3);
+
 /// Version 2 requires request expiry and supports cancellation.
 pub const PROTOCOL_VERSION: u32 = 2;
 

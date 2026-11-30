@@ -6,10 +6,11 @@ use hyper::Request;
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::TokioExecutor;
 use protocol::{
-    remaining_request_time, ClientMessage, ServerMessage, MAX_IN_FLIGHT_REQUESTS, PROTOCOL_VERSION,
+    remaining_request_time, ClientMessage, ServerMessage, HEARTBEAT_TIMEOUT,
+    MAX_IN_FLIGHT_REQUESTS, PROTOCOL_VERSION,
 };
 use rand::Rng;
-use std::collections::HashMap;
+use std::{collections::HashMap, process::ExitCode};
 use tokio::sync::mpsc;
 use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::{timeout_at, Instant};
@@ -48,7 +49,7 @@ struct Args {
 }
 
 #[tokio::main]
-async fn main() {
+async fn main() -> ExitCode {
     // Initialize tracing
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -161,9 +162,17 @@ async fn main() {
     let mut workers = JoinSet::new();
     let mut active: HashMap<String, AbortHandle> = HashMap::new();
     let mut writer_finished = false;
+    let mut exit_code = ExitCode::SUCCESS;
+    let relay_idle = tokio::time::sleep(HEARTBEAT_TIMEOUT);
+    tokio::pin!(relay_idle);
     loop {
         let result = tokio::select! {
             biased;
+            _ = &mut relay_idle => {
+                error!("Heartbeat timeout for {subdomain}: no relay traffic for {} seconds", HEARTBEAT_TIMEOUT.as_secs());
+                exit_code = ExitCode::FAILURE;
+                break;
+            }
             _ = &mut writer => {
                 writer_finished = true;
                 error!("WebSocket writer stopped");
@@ -189,6 +198,7 @@ async fn main() {
             }
             result = ws_rx.next() => {
                 let Some(result) = result else { break };
+                relay_idle.as_mut().reset(Instant::now() + HEARTBEAT_TIMEOUT);
                 result
             }
         };
@@ -298,6 +308,7 @@ async fn main() {
         let _ = writer.await;
     }
     info!("Tunnel closed");
+    exit_code
 }
 
 fn error_response(request_id: &str, status: u16, message: &str) -> ClientMessage {

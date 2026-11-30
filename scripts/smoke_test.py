@@ -10,6 +10,7 @@ import json
 import os
 import queue
 from pathlib import Path
+from select import select
 import socket
 import subprocess
 import sys
@@ -237,6 +238,47 @@ def check_forwarding_deadline(subdomain, upstream):
             "Tunnel did not recover after request expiry")
 
 
+def check_heartbeat_recovery(start, server, client_binary, local_port, name, log_dir):
+    client_args = [client_binary, str(local_port), name, "--server"]
+    client_log = log_dir / "silent-client.log"
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        listener.settimeout(5)
+        proxy_url = f"ws://127.0.0.1:{listener.getsockname()[1]}/"
+        client = start("silent-client", [*client_args, proxy_url])
+        client_socket, _ = listener.accept()
+        with client_socket, socket.create_connection(SERVER_ADDRESS, timeout=5) as relay_socket:
+            peers = {client_socket: relay_socket, relay_socket: client_socket}
+
+            def forward_registration():
+                for source in select(list(peers), [], [], 0.05)[0]:
+                    data = source.recv(65536)
+                    require(data, "Connection closed during proxied registration")
+                    peers[source].sendall(data)
+                return "Tunnel active:" in client_log.read_text()
+
+            wait_for("proxied registration", forward_registration, {"client": client, "server": server})
+            # Leave both TCP sockets open. Neither peer can see the other's frames or EOF.
+            silent_since = time.monotonic()
+            server_log = log_dir / "server.log"
+            client_expired = server_expired = False
+            while time.monotonic() - silent_since < 85:
+                client_expired = client.poll() is not None
+                server_expired = f"Heartbeat timeout for {name}:" in server_log.read_text()
+                if client_expired or server_expired:
+                    require(time.monotonic() - silent_since >= 70, "Heartbeat expired too early")
+                if client_expired and server_expired:
+                    break
+                time.sleep(0.1)
+
+            require(client_expired and client.returncode == 1 and "Heartbeat timeout" in client_log.read_text(),
+                    "Silent client did not exit with a heartbeat failure")
+            require(server_expired, "Relay failed to expire the silent client independently")
+            require(request(name)[0] == 404, "Relay kept the expired registration")
+            replacement = start("replacement-client", [*client_args, SERVER_URL])
+            wait_for("replacement client forwarding HTTP", lambda: request(name)[0] == 200,
+                     {"server": server, "client": replacement})
+
+
 def main():
     check_port()
     binaries = build_binaries()
@@ -398,7 +440,12 @@ def main():
                         "Nested tunnel subdomain should still forward /ping")
                 check_website(initial_status)
 
-                check_forwarding_deadline(subdomain, upstream)
+                with ThreadPoolExecutor(max_workers=1) as workers:
+                    deadlines = workers.submit(check_forwarding_deadline, subdomain, upstream)
+                    check_heartbeat_recovery(start, server, binaries["tunnel-client"], upstream.server_port,
+                                             f"{subdomain}-silent", log_dir)
+                    deadlines.result()
+                require(request("tunnel")[0] == 200, "Healthy idle tunnel lost its registration")
 
                 upstream.shutdown()
                 upstream.server_close()
@@ -424,7 +471,7 @@ def main():
                 require(restarted_status["started_at"] != initial_status["started_at"], "Restart kept the old start time")
                 for key in ("version", "revision"):
                     require(restarted_status[key] == initial_status[key], f"Restart changed build metadata: {key}")
-                print("PASS: base-domain website/ping/status, build metadata, restart time, host isolation, root/path forwarding, request-target rejection, binary bodies, WebSocket registration/rejection, conflict, 404, 502, concurrent forwarding, 30-second header/body deadlines, recovery, and disconnect cleanup")
+                print("PASS: base-domain website/ping/status, build metadata, restart time, host isolation, root/path forwarding, request-target rejection, binary bodies, WebSocket registration/rejection, conflict, 404, 502, concurrent forwarding, 30-second header/body deadlines, heartbeat expiry on both peers, same-name recovery, and disconnect cleanup")
             except BaseException:
                 for log in sorted(log_dir.glob("*.log")):
                     print(f"\n--- {log.name} ---\n{log.read_text(errors='replace')}", file=sys.stderr)
