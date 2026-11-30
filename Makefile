@@ -12,7 +12,7 @@ PYTHON ?= python3.15
 export PORT SUBDOMAIN SERVER REQUEST_PATH
 
 .PHONY: help build release release-server release-client check test smoke verify audit \
-        fmt-check lint server client demo-server request fmt clean
+        fmt-check lint server client demo-server request fmt clean bump-patch release-version-check
 
 ##@ Overview
 help: ## Show commands, configuration, and examples (the default target)
@@ -51,22 +51,29 @@ help: ## Show commands, configuration, and examples (the default target)
 build: ## Build the workspace in debug mode
 	cargo build --locked --workspace
 
-release: ## Build both optimized binaries
+release: release-version-check ## Build both optimized binaries
 	cargo build --locked --release --workspace
 
-release-server: ## Build only the optimized tunnel-server binary
+release-server: release-version-check ## Build only the optimized tunnel-server binary
 	cargo build --locked --release --bin tunnel-server
 
-release-client: ## Build the optimized client and install it as /usr/local/bin/tunnel
+release-client: release-version-check ## Build the optimized client and install it as /usr/local/bin/tunnel
 	cargo build --locked --release --bin tunnel-client
 	sudo install -m 755 target/release/tunnel-client /usr/local/bin/tunnel
+
+release-version-check:
+	@python3 scripts/release_version.py $(filter release release-client release-server,$(MAKECMDGOALS))
+
+bump-patch: ## Bump the shared patch version and update Cargo.lock
+	@python3 scripts/release_version.py bump-patch
 
 ##@ Verification
 check: ## Type-check all workspace targets without building binaries
 	cargo check --locked --workspace --all-targets
 
-test: ## Run workspace unit tests and doc tests
+test: ## Run workspace tests and release version checks
 	cargo test --workspace --locked
+	python3 scripts/test_release_version.py
 
 # Python closes inherited jobserver descriptors before launching Cargo.
 smoke: ## Run the local end-to-end test (requires free port 2999)

@@ -41,8 +41,8 @@ jobs:
           python3.15 --version
           pkg-config --modversion openssl
 
-      - name: Run protocol tests
-        run: cargo test --workspace --locked
+      - name: Run workspace and release version tests
+        run: make test
 
       - name: Run local end-to-end smoke test
         run: python3.15 scripts/smoke_test.py

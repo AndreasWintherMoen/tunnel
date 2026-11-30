@@ -26,11 +26,16 @@ make build             # Debug build
 make release           # Optimized server and client
 make release-server    # Optimized server only
 make release-client    # Optimized client, installed as /usr/local/bin/tunnel
+make bump-patch        # Increment the shared patch version and update Cargo.lock
 make verify            # Workspace tests, then the local smoke test (CI test job)
 make audit             # Dependency advisories (requires cargo-audit; see below)
 ```
 
 `make release-client` builds the client, then uses `sudo install -m 755` to copy `target/release/tunnel-client` to `/usr/local/bin/tunnel`, replacing the installed command. It may prompt for your password. This target assumes Cargo's default target directory.
+
+The three release targets prompt when the current workspace version has a local Git tag and the build inputs for the selected binaries differ from that tag. This includes uncommitted source changes and new source files. Press **Enter** or **y** to bump the patch and build, or **n** to build the current version. With closed stdin the build keeps the current version. A clean rebuild, a documentation-only change, or a version already bumped for the next release builds without a prompt.
+
+Use `make bump-patch` to update `Cargo.toml` and `Cargo.lock` as a separate step. Commits, tags, and pushes remain explicit.
 
 For local development, run `make server` in one terminal and your application in another (or `make demo-server` to serve the current directory on port 3000). Then connect and make a request from separate terminals:
 

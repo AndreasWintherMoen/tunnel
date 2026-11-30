@@ -34,6 +34,8 @@ cargo test --workspace --locked
 python3.15 scripts/smoke_test.py
 ```
 
+Before deploying a changed client or relay, compare its build inputs with the latest release tag and ask Andreas whether to bump the version if the change still uses a released version. Honor his answer. `make bump-patch` updates the workspace version and lockfile.
+
 Package names are `server`, `client`, and `protocol`; binary names are `tunnel-server` and `tunnel-client`. Keep `Cargo.lock` in version control and use `--locked` for ordinary builds/tests.
 
 The client syntax is `tunnel-client <PORT> [SUBDOMAIN] [--server <SERVER>]`. The default server is `wss://tunnel.winthermoen.no/`. For local work, explicitly select loopback:
